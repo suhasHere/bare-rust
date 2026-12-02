@@ -35,6 +35,12 @@ Bare-metal Rust firmware for the Hactar device. No OS, no allocator, no async.
   markers in docs/datasheets/, then use the `datasheet-lookup` skill.
 - Never state a register value, bit position, width or timing from memory. Cite the page.
 
+## Specs
+- specs/<area>/spec.md is the source of truth for cross-chip protocols and task contracts.
+  Rules are in specs/README.md.
+- Requirements are numbered `REQ-<AREA>-NNN`. Put the ID in a comment in the test that covers it.
+- If the code and an Approved spec disagree, stop and ask. Do not edit the spec to match the code.
+
 ## Git and PRs
 - Branch: `agent/<issue>-<slug>` for agents, `<user>/<slug>` for humans.
 - Commit subject: one line, imperative, says what and why
