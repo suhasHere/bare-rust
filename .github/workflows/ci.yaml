@@ -28,3 +28,26 @@ jobs:
         run: make build-mgmt
       - name: Run tests
         run: make test
+
+  fmt:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup component add rustfmt
+      - run: cargo fmt --all --check
+
+  policy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: No async, no heap, no external crates (issue #159)
+        run: scripts/policy.sh
+
+  clippy:
+    # Reports only until the existing findings are fixed; then remove continue-on-error.
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup component add clippy
+      - run: cargo clippy -p ui -p bsp -p hal --no-default-features --features bsp/board-sim,hal/stm32f405,hal/std,bsp/std,ui/std,ui/exit
