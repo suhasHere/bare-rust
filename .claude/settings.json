@@ -1,0 +1,55 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(make run-sim)",
+      "Bash(make test)",
+      "Bash(make build)",
+      "Bash(make build-A)",
+      "Bash(make build-mgmt)",
+      "Bash(make doc)",
+      "Bash(make cov)",
+      "Bash(cargo check:*)",
+      "Bash(cargo build:*)",
+      "Bash(cargo test:*)",
+      "Bash(cargo clippy:*)",
+      "Bash(cargo fmt:*)",
+      "Bash(cargo metadata:*)",
+      "Bash(git status:*)",
+      "Bash(git diff:*)",
+      "Bash(git log:*)",
+      "Bash(git show:*)",
+      "Bash(gh issue view:*)",
+      "Bash(gh issue list:*)",
+      "Bash(gh pr view:*)",
+      "Bash(gh pr diff:*)",
+      "Bash(pdftotext:*)",
+      "Bash(pdfinfo:*)",
+      "Bash(scripts/policy.sh:*)",
+      "Bash(scripts/check-all.sh)",
+      "Bash(scripts/datasheets-to-text.sh)"
+    ],
+    "ask": [
+      "Bash(make flash)",
+      "Bash(make flash-A)",
+      "Bash(make flash-mgmt)",
+      "Bash(cargo flash:*)",
+      "Bash(probe-rs:*)",
+      "Bash(openocd:*)",
+      "Bash(git push:*)",
+      "Bash(gh pr create:*)"
+    ],
+    "deny": [
+      "Bash(cargo add:*)",
+      "Bash(cargo install:*)",
+      "Bash(git push --force:*)",
+      "Bash(git push -f:*)",
+      "Bash(git commit --no-verify:*)",
+      "Edit(crates/hal/src/svd_*.rs)",
+      "Write(crates/hal/src/svd_*.rs)",
+      "Edit(doc/**)",
+      "Write(doc/**)",
+      "Edit(scripts/allowed-deps.txt)",
+      "Write(scripts/allowed-deps.txt)"
+    ]
+  }
+}
