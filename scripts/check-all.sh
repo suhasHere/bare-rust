@@ -11,6 +11,9 @@ cargo fmt --all --check
 step "policy (#159)"
 scripts/policy.sh
 
+step "spec traceability"
+scripts/check-trace.sh
+
 step "simulator run"
 make -s run-sim
 
