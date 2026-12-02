@@ -1,0 +1,39 @@
+name: Driver or HAL work
+description: A new or changed hardware driver
+labels: [enhancement]
+body:
+  - type: input
+    id: chip
+    attributes:
+      label: Chip and bus
+      placeholder: "ILI9341 over SPI1 (PA5 SCK, PA7 MOSI)"
+    validations:
+      required: true
+  - type: input
+    id: sources
+    attributes:
+      label: Datasheet and sections
+      placeholder: "doc/ILI9341.pdf section 8.2; RM0090 section 28"
+    validations:
+      required: true
+  - type: textarea
+    id: behaviour
+    attributes:
+      label: Required behaviour
+      description: What the driver must do, and which layer (hal, bsp, ui task) owns it.
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Acceptance criteria
+      value: |
+        - [ ] Every register access cites a document section
+        - [ ] Host test drives the driver on board-sim
+        - [ ] Works on hardware (board: )
+        - [ ] Flash and RAM growth noted in the PR
+  - type: dropdown
+    id: board
+    attributes:
+      label: Board
+      options: [hactar12, EV19, both]

@@ -1,0 +1,29 @@
+name: Bug
+description: Something on the device or in the simulator does not work
+labels: [bug]
+body:
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: "make run-sim, then type 'hi' and press Enter"
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected and actual behaviour
+    validations:
+      required: true
+  - type: dropdown
+    id: where
+    attributes:
+      label: Where
+      options: [board-sim, hactar12, EV19, blinkA]
+    validations:
+      required: true
+  - type: input
+    id: commit
+    attributes:
+      label: Commit
+      placeholder: "git rev-parse --short HEAD"
