@@ -19,7 +19,7 @@ for pdf in doc/*.pdf; do
     echo
     for ((p = 1; p <= pages; p++)); do
       echo "=== page $p ==="
-      pdftotext -layout -f "$p" -l "$p" "$pdf" - 2>/dev/null || true
+      pdftotext -layout -f "$p" -l "$p" "$pdf" - 2>/dev/null | tr -d '\f' || true
     done
   } > "$out"
   echo "wrote $out ($pages pages)"
