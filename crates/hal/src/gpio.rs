@@ -42,7 +42,7 @@
 //! fn main() {
 //!     // Initialize things
 //!     cpu::init();
-//!     clock::init( 16_000_000 );
+//!     clock::init(16_000_000, false);
 //!     gpio::init();
 //!
 //!     // Create a new pin instance
@@ -230,6 +230,14 @@ impl Pin {
     }
 
     #[inline(always)]
+    /// True if the pin is in general purpose output mode
+    /// (MODER = 0b01, RM0090 Rev 21 §8.4.1 GPIOx_MODER).
+    pub fn is_output(&self) -> bool {
+        let gpio = self.0;
+        let pin_num = self.1;
+        cpu::read!( gpio.moder[pin_num*2;2]) == 0b01
+    }
+
     pub fn read(&self) -> bool {
         let gpio = self.0;
         let pin_num = self.1;

@@ -64,12 +64,19 @@ pub mod svd_stm32f405;
 pub mod watch_dog;
 
 #[inline(never)]
-/// Initializes the hardware.
+/// Initializes the hardware with an HSE crystal.
 pub fn init(hse_clk_freq: u32) {
+    init_hse(hse_clk_freq, false);
+}
+
+#[inline(never)]
+/// Initializes the hardware. `hse_bypass` is true when HSE is an external clock signal
+/// instead of a crystal.
+pub fn init_hse(hse_clk_freq: u32, hse_bypass: bool) {
     cpu::init();
 
     // always set up clocks first
-    clock::init(hse_clk_freq);
+    clock::init(hse_clk_freq, hse_bypass);
 
     // Do after clock and memory is set up
     gpio::init();

@@ -28,7 +28,9 @@ compile_error!("Must specify only a single CPU type featre");
 #[cfg(feature = "stm32f072")]
 #[inline(never)]
 /// Initializes the clock configuration based on the board-specific settings.
-pub fn init(hse_clk_freq: u32) {
+/// HSE bypass is not supported on the STM32F072 yet.
+pub fn init(hse_clk_freq: u32, hse_bypass: bool) {
+    assert!(!hse_bypass, "HSE bypass not supported on STM32F072");
     let pll_m: u32;
     match hse_clk_freq {
         16_000_000 => {
@@ -104,33 +106,76 @@ pub fn configure_mco(pin: super::gpio::Pin, mco_freq: u32) {
 #[inline(never)]
 pub fn validate() {}
 
+/// Main PLL settings for RCC_PLLCFGR (RM0090 Rev 21 §7.3.2, pp.228-229).
+#[cfg(feature = "stm32f405")]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PllConfig {
+    pub m: u32,
+    pub n: u32,
+    pub p: u32,
+    pub q: u32,
+}
+
+#[cfg(feature = "stm32f405")]
+impl PllConfig {
+    pub fn vco_input_hz(&self, hse_hz: u32) -> u32 {
+        hse_hz / self.m
+    }
+
+    pub fn vco_output_hz(&self, hse_hz: u32) -> u32 {
+        self.vco_input_hz(hse_hz) * self.n
+    }
+
+    pub fn sysclk_hz(&self, hse_hz: u32) -> u32 {
+        self.vco_output_hz(hse_hz) / self.p
+    }
+
+    /// PLL48CK, used by USB OTG FS, SDIO and RNG
+    pub fn pll48_hz(&self, hse_hz: u32) -> u32 {
+        self.vco_output_hz(hse_hz) / self.q
+    }
+}
+
+/// PLL settings for a supported HSE frequency: 2 MHz VCO input (the recommended value),
+/// 336 MHz VCO, 168 MHz SYSCLK and 48 MHz PLL48CK. 0 means the simulator.
+#[cfg(feature = "stm32f405")]
+pub fn pll_config(hse_hz: u32) -> Option<PllConfig> {
+    let m = match hse_hz {
+        0 => 8, // simulator
+        12_000_000 => 6,
+        16_000_000 => 8,
+        24_000_000 => 12,
+        _ => return None,
+    };
+    Some(PllConfig {
+        m,
+        n: 168,
+        p: 2,
+        q: 7,
+    })
+}
+
+/// True if RCC_CR.HSEBYP is set (RM0090 Rev 21 §7.3.1).
+#[cfg(feature = "stm32f405")]
+pub fn hse_bypassed() -> bool {
+    cpu::read!(RCC.cr[HSEBYP;1]) == 1
+}
+
 #[cfg(feature = "stm32f405")]
 #[inline(never)]
-/// Initializes the clock configuration based on the board-specific settings.
-pub fn init(_hse_clk_freq: u32) {
+/// Initializes the clocks. Set `hse_bypass` when HSE is an external clock signal
+/// on OSC_IN instead of a crystal (RM0090 Rev 21 §7.2.1).
+pub fn init(_hse_clk_freq: u32, hse_bypass: bool) {
     #[cfg(feature = "std")]
     let clk_freq: u32 = 0;
     #[cfg(not(feature = "std"))]
     let clk_freq: u32 = _hse_clk_freq;
 
-    let pll_m: u32;
-    match clk_freq {
-        0 => {
-            pll_m = 8;
-        }
-
-        16_000_000 => {
-            pll_m = 8;
-        }
-
-        24_000_000 => {
-            pll_m = 12;
-        }
-
-        _ => {
-            panic!("HSE Clk Freq not supported");
-        }
-    }
+    let pll = match pll_config(clk_freq) {
+        Some(pll) => pll,
+        None => panic!("HSE Clk Freq not supported"),
+    };
+    let pll_m: u32 = pll.m;
 
     if clk_freq != 0 {
         cpu::write!(RCC.cfgr[SWS0;2], 0b10);
@@ -153,6 +198,16 @@ pub fn init(_hse_clk_freq: u32) {
 
     // set up external clock and PLL
     {
+        // RM0090 Rev 21 §7.3.1 p.227: HSEBYP can only be written while HSE is off.
+        // After reset HSE is off; if it is already on, a changed HSEBYP would be ignored.
+        if cpu::read!(RCC.cr[HSEBYP;1]) != hse_bypass as u32 {
+            assert!(
+                cpu::read!(RCC.cr[HSEON;1]) == 0,
+                "HSE must be off to change HSEBYP"
+            );
+            cpu::write!(RCC.cr[HSEBYP;1], hse_bypass as u32);
+        }
+
         // enable HSE
         cpu::write!(RCC.cr[HSEON;1], 1);
 
@@ -164,8 +219,8 @@ pub fn init(_hse_clk_freq: u32) {
         // setup main PLL timing for external HSE
         let pll_m: u32 = pll_m;
 
-        let pll_n: u32 = 168;
-        let pll_q: u32 = 4;
+        let pll_n: u32 = pll.n;
+        let pll_q: u32 = pll.q; // 336 MHz / 7 = 48 MHz (RM0090 Rev 21 §7.3.2 p.228)
 
         assert!(pll_q >= 2);
         assert!(pll_q <= 0xF);
@@ -249,9 +304,9 @@ pub fn validate() {
         panic!("PLL P not set to 2");
     }
 
-    // Check if PLL Q is set to 4
-    if read!(RCC.pllcfgr[PLLQ0;4]) != 4 {
-        panic!("PLL Q not set to 4");
+    // Check if PLL Q is set to 7
+    if read!(RCC.pllcfgr[PLLQ0;4]) != 7 {
+        panic!("PLL Q not set to 7");
     }
 
     // Check if system clock mux is set to PLL
