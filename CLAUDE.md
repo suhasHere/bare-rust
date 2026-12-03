@@ -12,7 +12,9 @@ Bare-metal Rust firmware for the Hactar device. No OS, no allocator, no async.
 ## Build and test
 - `make run-sim`      run the UI on the host simulator board (board-sim)
 - `make test`         all host tests, single-threaded
-- `make build`        UI firmware for hactar12; `make build-mgmt` for the MGMT chip
+- `make build`        UI firmware for hactar12; `make build-19` for EV19 (board-hactar19);
+  `make build-mgmt` for the MGMT chip
+- `make test-19`      EV19 board conformance against docs/board/hactar19-ioc.md
 - `scripts/check-all.sh`  everything CI runs; run it before you say you are done
 - Do NOT flash hardware (`make flash*`, `cargo flash`, `probe-rs`) unless asked. The bench is shared.
 
@@ -34,6 +36,8 @@ Bare-metal Rust firmware for the Hactar device. No OS, no allocator, no async.
 - Run `scripts/datasheets-to-text.sh` to create searchable text with `=== page N ===`
   markers in docs/datasheets/, then use the `datasheet-lookup` skill.
 - Never state a register value, bit position, width or timing from memory. Cite the page.
+- EV19 pins and peripheral settings: docs/board/hactar19.md and the generated hactar19-ioc.md.
+  Regenerate the latter with scripts/ioc-to-md.py; never edit it by hand.
 
 ## Specs
 - specs/<area>/spec.md is the source of truth for cross-chip protocols and task contracts.
