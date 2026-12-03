@@ -34,8 +34,11 @@ impl Debug {
 
     #[inline(never)]
     pub fn init(&self) {
-        board::info::DEBUG1_PIN.output_push_pull();
-        board::info::DEBUG1_PIN.low();
+        // REQ-EV19-023: boards without a debug pin (EV19, sim) must not drive DEBUG1_PIN
+        if board::info::NUM_DEBUG_PINS >= 1 {
+            board::info::DEBUG1_PIN.output_push_pull();
+            board::info::DEBUG1_PIN.low();
+        }
     }
 }
 
