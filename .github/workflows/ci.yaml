@@ -24,10 +24,14 @@ jobs:
         run: make run-sim
       - name: Build arm hactar12
         run: make build
+      - name: Build arm hactar19 (EV19)
+        run: make build-19
       - name: Build arm hactar12 mgmt
         run: make build-mgmt
       - name: Run tests
         run: make test
+      - name: EV19 board conformance
+        run: make test-19
 
   fmt:
     runs-on: ubuntu-latest
