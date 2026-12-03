@@ -23,7 +23,7 @@ Bare-metal Rust firmware for the Hactar device. No OS, no allocator, no async.
 3. No heap. Fixed-size buffers. Large buffers go in `TaskData`, not on the stack.
 4. Simple code a reviewer can check line by line: short functions, no clever generics or new macros.
 5. Every register access gets a source comment naming the document and section,
-   e.g. `// RM0090 §6.3.2 RCC_PLLCFGR` (F405/407 RCC is section 6).
+   e.g. `// RM0090 §7.3.2 RCC_PLLCFGR` (F405/407 RCC is chapter 7; chapter 6 is F42x/43x).
 6. Never edit generated files: `crates/hal/src/svd_*.rs` (output of svd2rusty).
 7. Every change ships with tests. Bug fix: write the failing test first.
 8. Prefer APIs shaped like well-known open-source ones (embedded-hal naming) even though
