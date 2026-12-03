@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # One git worktree per issue, so several agent sessions can work in parallel.
-#   scripts/wt.sh new <issue> <slug>   worktree + branch agent/<issue>-<slug> from origin/main, then start claude
+#   scripts/wt.sh new <issue> <slug>   worktree + branch agent/<issue>-<slug> from $BASE (default origin/main), then start claude
 #   scripts/wt.sh ls                   list worktrees
 #   scripts/wt.sh rm <issue>           remove the worktree for <issue> and its merged branch
 # Set NO_CLAUDE=1 to create the worktree without starting a session.
@@ -14,7 +14,7 @@ case "${1:-}" in
     issue=$2; slug=$3
     dir="$base/$issue-$slug"; branch="agent/$issue-$slug"
     git fetch -q origin
-    git worktree add "$dir" -b "$branch" origin/main
+    git worktree add "$dir" -b "$branch" "${BASE:-origin/main}"
     echo "worktree: $dir  branch: $branch"
     [[ "${NO_CLAUDE:-}" == 1 ]] && exit 0
     cd "$dir"
