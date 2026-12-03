@@ -32,6 +32,9 @@ impl crate::battery::Battery {
     /// A `u8` representing the battery percentage as a number between 0 and 100.
     ///
     pub fn get_battery_percentage(&self) -> u8 {
+        #[cfg(feature = "board-sim")]
+        return crate::inject::sim::BATTERY.load(core::sync::atomic::Ordering::Relaxed); // REQ-INJECT-020
+        #[cfg(not(feature = "board-sim"))]
         99
     }
 }
