@@ -83,13 +83,14 @@ impl Buttons {
     ///
     ///
     pub fn read_ptt(&mut self) -> (bool, bool) {
-        if board::info::HAS_PTT_BUTTON {
-            let state = board::info::PTT_BUTTON.read() != board::info::PTT_BUTTON_PULL_UP;
-            let changed = state != self.prev_ptt;
-            self.prev_ptt = state;
-            return (state, changed);
+        match Self::ptt_pressed() {
+            Some(state) => {
+                let changed = state != self.prev_ptt;
+                self.prev_ptt = state;
+                (state, changed)
+            }
+            None => (false, false),
         }
-        (false, false)
     }
 
     /// Reads the state of the AI  button.
@@ -123,12 +124,44 @@ impl Buttons {
     /// ```
     ///
     pub fn read_ai(&mut self) -> (bool, bool) {
-        if board::info::HAS_AI_BUTTON {
-            let state = board::info::AI_BUTTON.read() != board::info::AI_BUTTON_PULL_UP;
-            let changed = state != self.prev_ai;
-            self.prev_ai = state;
-            return (state, changed);
+        match Self::ai_pressed() {
+            Some(state) => {
+                let changed = state != self.prev_ai;
+                self.prev_ai = state;
+                (state, changed)
+            }
+            None => (false, false),
         }
-        (false, false)
+    }
+
+    /// Current PTT state, or None if the board has no PTT button.
+    /// REQ-INJECT-010: on the simulator the state comes from `Inject`.
+    #[cfg(feature = "board-sim")]
+    fn ptt_pressed() -> Option<bool> {
+        Some(crate::inject::sim::PTT_PRESSED.load(core::sync::atomic::Ordering::Relaxed))
+    }
+
+    #[cfg(not(feature = "board-sim"))]
+    fn ptt_pressed() -> Option<bool> {
+        if board::info::HAS_PTT_BUTTON {
+            Some(board::info::PTT_BUTTON.read() != board::info::PTT_BUTTON_PULL_UP)
+        } else {
+            None
+        }
+    }
+
+    /// Current AI button state, or None if the board has no AI button (REQ-INJECT-012).
+    #[cfg(feature = "board-sim")]
+    fn ai_pressed() -> Option<bool> {
+        Some(crate::inject::sim::AI_PRESSED.load(core::sync::atomic::Ordering::Relaxed))
+    }
+
+    #[cfg(not(feature = "board-sim"))]
+    fn ai_pressed() -> Option<bool> {
+        if board::info::HAS_AI_BUTTON {
+            Some(board::info::AI_BUTTON.read() != board::info::AI_BUTTON_PULL_UP)
+        } else {
+            None
+        }
     }
 }
