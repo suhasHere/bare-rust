@@ -38,6 +38,9 @@ impl crate::keyboard::Keyboard {
 
     pub fn get_key(&self) -> u8 {
         // returns 0 if no key has been pressed
+        #[cfg(feature = "board-sim")]
+        return crate::inject::sim::pop_key(); // REQ-INJECT-001, REQ-INJECT-002
+        #[cfg(not(feature = "board-sim"))]
         0
     }
 }
