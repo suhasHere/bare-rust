@@ -21,6 +21,8 @@ mod tests {
         busy_polls: u32,
         write_control_high: bool,
         fail_next: Option<i2c::Error>,
+        /// Accept the data (so tW starts) but report this error, like a timeout on BTF
+        fail_after_write: Option<i2c::Error>,
         log: Vec<(u8, usize, usize)>, // (address, bytes written, bytes read)
     }
 
@@ -32,6 +34,7 @@ mod tests {
                 busy_polls: 0,
                 write_control_high: false,
                 fail_next: None,
+                fail_after_write: None,
                 log: Vec::new(),
             }
         }
@@ -74,8 +77,13 @@ mod tests {
                 self.mem[(page | in_page) as usize] = b;
                 in_page = (in_page + 1) & 0x0F;
             }
+            // DS9398 p.10: the counter points to the byte after the last modified one
+            self.counter = page | in_page;
             self.busy_polls = BUSY_POLLS;
-            Ok(())
+            match self.fail_after_write.take() {
+                Some(e) => Err(e),
+                None => Ok(()),
+            }
         }
 
         fn write_read(
@@ -102,12 +110,12 @@ mod tests {
     /// Writes all of `data`, waiting for each write cycle like a task would across runs.
     fn write_all(e: &mut M24c02<FakeM24c02>, mut offset: usize, mut data: &[u8]) {
         while !data.is_empty() {
-            while !e.is_ready() {}
+            while !e.is_ready().unwrap() {}
             let n = e.write(offset, data).unwrap();
             offset += n;
             data = &data[n..];
         }
-        while !e.is_ready() {}
+        while !e.is_ready().unwrap() {}
     }
 
     // REQ-EEPROM-001
@@ -178,13 +186,15 @@ mod tests {
     #[test]
     fn write_returns_at_once_and_busy_is_reported_until_ack() {
         let mut e = eeprom();
+        assert_eq!(e.is_ready(), Ok(true)); // start-up poll (REQ-EEPROM-009)
+        e.bus_mut().log.clear();
         assert_eq!(e.write(0, &[9]), Ok(1));
         assert_eq!(e.bus().log.len(), 1, "write must not poll or wait");
         assert_eq!(e.write(1, &[9]), Err(Error::Busy));
         let mut buf = [0u8; 1];
         assert_eq!(e.read(0, &mut buf), Err(Error::Busy));
         let mut polls = 0;
-        while !e.is_ready() {
+        while !e.is_ready().unwrap() {
             polls += 1;
         }
         assert_eq!(polls, BUSY_POLLS - 2); // two polls were spent by the Busy calls above
@@ -198,7 +208,11 @@ mod tests {
         e.bus_mut().write_control_high = true;
         assert_eq!(e.write(3, &[1, 2]), Err(Error::WriteProtected));
         assert_eq!(e.bus().mem[3], 0xFF);
-        assert!(e.is_ready(), "a rejected write starts no write cycle");
+        assert_eq!(
+            e.is_ready(),
+            Ok(true),
+            "a rejected write starts no write cycle"
+        );
     }
 
     // REQ-EEPROM-008
@@ -216,5 +230,54 @@ mod tests {
         write_all(&mut e, 0, &[5, 6]);
         e.read(0, &mut buf).unwrap();
         assert_eq!(buf, [5, 6]);
+    }
+
+    // REQ-EEPROM-002: offsets so large that offset + len would overflow
+    #[test]
+    fn huge_offsets_are_out_of_range() {
+        let mut e = eeprom();
+        let mut buf = [0u8; 1];
+        assert_eq!(e.read(usize::MAX, &mut buf), Err(Error::OutOfRange));
+        assert_eq!(e.write(usize::MAX, &[1]), Err(Error::OutOfRange));
+        assert_eq!(e.write(257, &[]), Err(Error::OutOfRange));
+        assert!(e.bus().log.is_empty());
+    }
+
+    // REQ-EEPROM-006: only an address NACK means busy; other poll errors are bus errors
+    #[test]
+    fn ack_poll_bus_error_is_reported_not_hidden_as_busy() {
+        let mut e = eeprom();
+        e.write(0, &[1]).unwrap();
+        e.bus_mut().fail_next = Some(i2c::Error::Timeout);
+        assert_eq!(e.is_ready(), Err(Error::Bus(i2c::Error::Timeout)));
+        e.bus_mut().fail_next = Some(i2c::Error::Bus);
+        let mut buf = [0u8; 1];
+        assert_eq!(e.read(0, &mut buf), Err(Error::Bus(i2c::Error::Bus)));
+    }
+
+    // REQ-EEPROM-009: a write that fails after the data was accepted still started tW
+    #[test]
+    fn failed_write_still_waits_for_the_write_cycle() {
+        let mut e = eeprom();
+        assert_eq!(e.is_ready(), Ok(true));
+        e.bus_mut().fail_after_write = Some(i2c::Error::Timeout);
+        assert_eq!(e.write(0, &[7]), Err(Error::Bus(i2c::Error::Timeout)));
+        let mut buf = [0u8; 1];
+        assert_eq!(e.read(0, &mut buf), Err(Error::Busy));
+        while !e.is_ready().unwrap() {}
+        e.read(0, &mut buf).unwrap();
+        assert_eq!(buf, [7]);
+    }
+
+    // REQ-EEPROM-009: after start-up the device may still be in a write cycle
+    #[test]
+    fn start_up_polls_before_the_first_access() {
+        let mut fake = FakeM24c02::new();
+        fake.busy_polls = 2; // a reset happened during tW
+        let mut e = M24c02::new(fake);
+        let mut buf = [0u8; 1];
+        assert_eq!(e.read(0, &mut buf), Err(Error::Busy));
+        assert_eq!(e.read(0, &mut buf), Err(Error::Busy));
+        assert!(e.read(0, &mut buf).is_ok());
     }
 }
