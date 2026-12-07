@@ -3,9 +3,10 @@
 //! Scans the Q10 keyboard matrix and turns key presses into characters
 //! (specs/keyboard/spec.md).
 //!
-//! The keyboard is a matrix of 5 columns and 7 rows. Columns are push-pull outputs that
-//! idle low; rows are inputs with pull-downs. A scan drives one column high at a time and
-//! reads the rows: a row that reads high is a pressed key (REQ-KEY-001).
+//! The keyboard is a matrix of 5 columns and 7 rows. A scan drives one column high at a time
+//! and reads the rows: a row that reads high is a pressed key (REQ-KEY-001). Unselected
+//! columns are hi-Z inputs, so two held keys in one row never connect a driven-high column to
+//! a driven-low one. Rows are inputs with pull-downs.
 //!
 //! The scanning logic (`Scanner`) works on any `Matrix`, so it can be tested on the host.
 //! On `board-hactar19` the `Keyboard` scans the real pins; other boards have no matrix yet.
@@ -17,6 +18,10 @@ extern crate hal;
 extern crate std;
 
 use hal::timer::MicroSeconds;
+
+/// True on boards with a keyboard matrix; KeyboardTask then stops mocking keys with PTT
+/// (REQ-KEY-032).
+pub const HAS_MATRIX: bool = cfg!(feature = "board-hactar19");
 
 pub const COLS: usize = 5;
 pub const ROWS: usize = 7;
@@ -32,7 +37,7 @@ pub const QUEUE_LEN: usize = 16;
 
 /// Drives columns and reads rows.
 pub trait Matrix {
-    /// Drives column `col` high or low.
+    /// Drives column `col` high (selected) or releases it to hi-Z.
     fn select(&mut self, col: usize, high: bool);
     /// Row levels for the column that is high: bit j is row j.
     fn rows(&mut self) -> u8;
@@ -188,11 +193,15 @@ struct PinMatrix;
 
 #[cfg(feature = "board-hactar19")]
 impl Matrix for PinMatrix {
+    /// REQ-KEY-001: only the selected column drives; the others stay hi-Z.
     fn select(&mut self, col: usize, high: bool) {
+        let pin = crate::board::info::KB_COLS[col];
         if high {
-            crate::board::info::KB_COLS[col].high();
+            // output_push_pull starts the pin low; no other column drives, so that is harmless
+            pin.output_push_pull();
+            pin.high();
         } else {
-            crate::board::info::KB_COLS[col].low();
+            pin.input_floating();
         }
     }
 
@@ -219,13 +228,13 @@ impl crate::keyboard::Keyboard {
         }
     }
 
-    /// Configures the matrix pins: columns push-pull low, rows pull-down inputs (REQ-KEY-002).
+    /// Configures the matrix pins: columns hi-Z, rows pull-down inputs (REQ-KEY-002).
     #[inline(never)]
     pub fn init(&self) {
         #[cfg(feature = "board-hactar19")]
         {
             for pin in crate::board::info::KB_COLS.iter() {
-                pin.output_push_pull(); // starts low
+                pin.input_floating();
             }
             for pin in crate::board::info::KB_ROWS.iter() {
                 pin.input_pulldown();
