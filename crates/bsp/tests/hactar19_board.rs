@@ -144,6 +144,19 @@ mod tests {
         assert!(!info::DEBUG1_PIN.is_output());
     }
 
+    // REQ-KEY-002: columns are outputs, rows are inputs
+    #[test]
+    fn keyboard_init_configures_the_matrix_pins() {
+        hal::init_hse(info::CLOCK_HSE_FREQ, info::CLOCK_HSE_BYPASS);
+        bsp::keyboard::Keyboard::new().init();
+        for pin in info::KB_COLS.iter() {
+            assert!(pin.is_output());
+        }
+        for pin in info::KB_ROWS.iter() {
+            assert!(!pin.is_output());
+        }
+    }
+
     // REQ-EV19-002
     #[test]
     fn pll_matches_the_ev19_reference() {

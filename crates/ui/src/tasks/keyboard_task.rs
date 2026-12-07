@@ -49,6 +49,8 @@ impl Task for KeyboardTask {
             }
         }
 
+        // REQ-KEY-003: one matrix scan per task run (every 10 ms)
+        bsp.keyboard.scan(hal::timer::current_time());
         let key = bsp.keyboard.get_key();
         if key != 0 {
             let keyboard_msg = Msg::Keyboard { key: key as char };
