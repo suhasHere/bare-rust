@@ -230,6 +230,48 @@ impl Pin {
     }
 
     #[inline(always)]
+    /// Alternate function `af_mode`, open-drain, no pull, fast speed: for I2C lines.
+    /// MODER is set last (RM0090 Rev 21 §8.4.1 to §8.4.10).
+    pub fn alt_fun_open_drain(&self, af_mode: u8) {
+        let gpio = self.0;
+        let pin_num = self.1;
+        debug_assert!(pin_num < 16);
+        debug_assert!(af_mode < 16);
+
+        cpu::write!( gpio.otyper[pin_num*1;1], 0b1); // open-drain (§8.4.2)
+        cpu::write!( gpio.pupdr[pin_num*2;2], 0b00); // no pull (§8.4.4)
+        cpu::write!( gpio.ospeedr[pin_num*2;2], 0b10); // fast (§8.4.3)
+        if pin_num < 8 {
+            cpu::write!( gpio.afrl[(pin_num)*4;4], af_mode as u32 ); // §8.4.9
+        } else {
+            cpu::write!( gpio.afrh[(pin_num-8)*4;4], af_mode as u32 ); // §8.4.10
+        }
+        cpu::write!( gpio.moder[pin_num*2;2], 0b10); // alternate function, last
+    }
+
+    /// The alternate function number if the pin is in alternate function mode
+    /// (MODER = 0b10, RM0090 Rev 21 §8.4.1, AFRL/AFRH §8.4.9-8.4.10).
+    pub fn alternate_function(&self) -> Option<u8> {
+        let gpio = self.0;
+        let pin_num = self.1;
+        if cpu::read!( gpio.moder[pin_num*2;2]) != 0b10 {
+            return None;
+        }
+        let af = if pin_num < 8 {
+            cpu::read!( gpio.afrl[(pin_num)*4;4])
+        } else {
+            cpu::read!( gpio.afrh[(pin_num-8)*4;4])
+        };
+        Some(af as u8)
+    }
+
+    /// True if the output type is open-drain (OTYPER = 1, RM0090 Rev 21 §8.4.2).
+    pub fn is_open_drain(&self) -> bool {
+        let gpio = self.0;
+        let pin_num = self.1;
+        cpu::read!( gpio.otyper[pin_num*1;1]) == 1
+    }
+
     /// True if the pin is in general purpose output mode
     /// (MODER = 0b01, RM0090 Rev 21 §8.4.1 GPIOx_MODER).
     pub fn is_output(&self) -> bool {
