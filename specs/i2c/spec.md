@@ -21,7 +21,16 @@ Not in scope: fast mode, DMA, interrupts and slave mode.
   42 MHz: CR2.FREQ = 42, CCR = 42 MHz / (2 x 100 kHz) = 210, TRISE = 1000 ns / 23.8 ns + 1 = 43
   (RM0090 §27.6.2 p.866, §27.6.8 p.873, §27.6.9 p.874).
 - **REQ-I2C-003** Every wait on a status flag MUST be bounded. On timeout or any bus error, the
-  driver MUST request a STOP and return an error. It never hangs and never panics.
+  driver MUST return an error, never hang and never panic. After a Timeout, Bus or ArbitrationLost
+  error, it MUST reset the peripheral with CR1.SWRST and reprogram it, so later transfers can
+  succeed. RM0090 §27.6.1 p.863: SWRST "can be used to reinitialize the peripheral after an error
+  or a locked state".
+- **REQ-I2C-009** The driver MUST NOT write I2C_CR1 while START or STOP is pending (RM0090 §27.6.1
+  p.865 note: "risk of setting a second STOP, START or PEC request"). After requesting STOP, it
+  waits (bounded) for CR1.STOP to clear. Before setting START, it waits (bounded) for SR2.BUSY = 0.
+  It requests STOP at most once per transfer.
+- **REQ-I2C-010** The SR1 error flags (AF, ARLO, BERR; rc_w0) MUST be cleared with one plain write
+  that holds the other bits at 1. A read-modify-write could clear a flag that hardware set in between.
 - **REQ-I2C-004** A transfer to an address that does not acknowledge MUST return
   `Error::NackAddress`. A data byte that is not acknowledged MUST return `Error::NackData`
   (SR1.AF, RM0090 §27.6.6).
@@ -46,9 +55,17 @@ hal::i2c::timing_for(apb1_hz, bus_hz) -> Timing;  read_config1() -> Config
 ```
 
 ## 4. Errors and timing
-At 100 kHz a byte with its ACK takes 90 us. Each flag wait is bounded by a loop count sized for
-several byte times at 168 MHz.
+At 100 kHz a byte with its ACK takes 90 us. Each flag wait is bounded by a loop count of about
+1 ms at 168 MHz (about 11 byte times). It is a loop count, not a timer deadline, so it also works
+before TIM2 is started.
+
+`write_read` needs at least one byte to write and one to read. Empty slices are not used by any
+driver and are rejected in debug builds.
 
 ## 5. Open questions
+- Reading 2 or more bytes clears ACK after the second-last RxNE. That needs the CPU to respond
+  within about one byte time (RM0090 p.853 note 4, EV7_1). RM0090's BTF/POS procedures
+  (pp.853-854) remove that timing dependency. Should they be used once interrupts are busier?
+  ST errata ES0182 is not in doc/ yet.
 - The transfer sequences (REQ-I2C-004 to 007) cannot be exercised on the host, where the
   simulator never sets SB. They need HIL (#164 USB slice) or a bench check with a logic analyser.
