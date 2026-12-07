@@ -27,8 +27,8 @@ the EV19.2 schematic labels (Quicr/hactar `hardware/ev19.2`).
 | Keyboard matrix, 5 columns (outputs) x 7 rows (inputs, pull-down) | COL1-5: PB11, PB12, PB13, PB14, PC15. ROW1-7: PC4, PC5, PC9, PC12, PC13, PC14, PB15 | #172 |
 | USART2 to NET | PA2 TX, PA3 RX (pull-down), 460800 8N1, DMA1 streams 5/6 | #162 |
 | UI_READY (out) / NET_READY (in, EXTI3) | PC2 / PC3 | #162 |
-| I2C1: EEPROM and WM8960 control | PB6 SCL, PB7 SDA | #173, #171 |
-| I2S3 full duplex slave, to WM8960 | PC10 BCLK, PA15 LRC, PB5 DAC data, PB4 ADC data | #171 |
+| I2C1: EEPROM and ES8311 codec control | PB6 SCL, PB7 SDA | #173, #171 |
+| I2S3 full duplex slave, to the ES8311 | PC10 BCLK, PA15 LRC, PB5 DAC data, PB4 ADC data | #171 |
 | Volume up / down, plug detect, mic IO | PB10 / PD2, PB1, PA4 | |
 | UI_STAT (out), UI_BOOT1 (in) | PC11, PB2 | |
 
@@ -40,7 +40,8 @@ the EV19.2 schematic labels (Quicr/hactar `hardware/ev19.2`).
   which works on the same pins.
 
 ## Open questions
-- Is the 12 MHz on `MCLK` shared with the WM8960 master clock? If so, the audio codec must be
-  configured for a 12 MHz MCLK (#171).
+- Audio codec: EV19 has an **ES8311** (`hardware/ev19.2/audio.kicad_sch`; the C++ driver uses
+  7-bit address 0x18, `firmware/ui/inc/audio_chip.hh:78`). The WM8960 was on hactar12. Its master
+  clock is the same 12 MHz `MCLK` net that feeds PH0 (C++ `firmware/ui/docs/ui-peripherals.md:163`).
 - Does MGMT need the UI's RTS/CTS lines (`UI_RTS1_MGMT`, `UI_CTS1_MGMT`)? The ioc doesn't enable
   hardware flow control on USART1.

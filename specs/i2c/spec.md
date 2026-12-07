@@ -2,7 +2,7 @@
 
 Status: Draft
 Owner: @suhasHere
-Issue: #173 (needed by the EEPROM driver), also used by #171 (WM8960 control)
+Issue: #173 (needed by the EEPROM driver), also used by #171 (ES8311 codec control on EV19)
 
 ## 1. Scope
 A polling I2C1 master for the STM32F405 in standard mode, on the EV19 pins.
