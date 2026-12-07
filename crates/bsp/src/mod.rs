@@ -11,6 +11,7 @@
 //! - `console`: Manages the console interface to print debug messages.
 //! - `debug`: Manages the debug interface that outputs signals to the debug pins
 //! - `display`: Manages the display interface and provides methods to draw on the display.
+//! - `eeprom`: M24C02 I2C EEPROM driver (specs/eeprom/spec.md).
 //! - `info`: Provides information from the EEPROM.
 //! - `keyboard`: Manages the keyboard interface, get key events.
 //! - `led`: Manages the output of the LED on the board
@@ -51,6 +52,7 @@ pub mod buttons;
 pub mod console;
 pub mod debug;
 pub mod display;
+pub mod eeprom;
 pub mod info;
 pub mod inject;
 pub mod keyboard;
