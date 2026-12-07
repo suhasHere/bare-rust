@@ -42,6 +42,8 @@ Every fact you will use gets a citation: document, section, page, or file:line.
 - Write tests that cite their REQ in a comment. Hardware is replaced by a fake or a model that
   follows the datasheet (see crates/bsp/tests/eeprom_tests.rs and keyboard_tests.rs).
 - On the host, registers are a map: call `hal::init` first, and read values back to check them.
+- Every loop in a test or helper has a fixed iteration limit and panics when it hits it. A mutant
+  that never ends the loop must fail fast, not push into a `Vec` until the host swaps (#171).
 - Commit the tests alone and note the commit hash. They must fail (compile or run).
 
 ## 4. Implementation

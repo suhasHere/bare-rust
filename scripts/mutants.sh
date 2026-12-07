@@ -27,11 +27,13 @@ for f in $files; do
     *) echo "mutants: skip $f (no host tests for $pkg)"; continue ;;
   esac
   echo "mutants: $f"
-  # args after the first -- go to cargo test, after the second to the test binary
+  # args after the first -- go to cargo test, after the second to the test binary.
+  # -j 2, not 4: a mutant that makes a test loop allocate runs until the auto timeout
+  # (~5x the baseline), and four at once swapped a 16 GB laptop to a halt (#171).
   rc=0
   rm -rf "$log.d"
   cargo mutants -p "$pkg" -f "$f" --test-package "$pkg" --no-default-features \
-    --features "$features" --in-diff "$diff" --no-shuffle -j 4 -o "$log.d" \
+    --features "$features" --in-diff "$diff" --no-shuffle -j 2 -o "$log.d" \
     -- -- --test-threads=1 >"$log" 2>&1 || rc=$?
   grep -E '^(MISSED|[0-9]+ mutants tested|Found 0 mutants)' "$log" | sed 's/^/  /' || true
   # Decide from the missed list, not the exit code: with both misses and timeouts,
