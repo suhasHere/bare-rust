@@ -90,10 +90,15 @@ impl BSP {
     }
 
     pub fn init(&mut self) {
-        hal::init(board::info::CLOCK_HSE_FREQ);
+        hal::init_hse(board::info::CLOCK_HSE_FREQ, board::info::CLOCK_HSE_BYPASS);
 
         // do soon after clock is up so we  can use console
-        hal::uart::init1(115_200, board::info::CONSOLE_TX, board::info::CONSOLE_RX);
+        hal::uart::init1_with(
+            board::info::CONSOLE_BAUD,
+            board::info::CONSOLE_PARITY,
+            board::info::CONSOLE_TX,
+            board::info::CONSOLE_RX,
+        );
 
         // do after uart is up
         watch_dog::init();

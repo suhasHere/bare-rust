@@ -1,7 +1,7 @@
 
-.PHONY: run-sim build build-A flash flash-A build-mgmt flash-mgmt run-mgmt test doc clean cov all
+.PHONY: run-sim build build-A build-19 flash flash-A flash-19 build-mgmt flash-mgmt run-mgmt test test-19 doc clean cov all
 
-all: build build-mgmt test doc 
+all: build build-19 build-mgmt test test-19 doc 
 
 run-sim:
 	cargo run --bin ui --no-default-features --features bsp/board-sim,hal/stm32f405,hal/std,bsp/std,ui/std,ui/exit
@@ -13,6 +13,10 @@ build:
 build-A:
 	cd crates/ui ; cargo build --bin ui --no-default-features --features bsp/board-blinkA,hal/stm32f405 --target=thumbv7em-none-eabihf --verbose
 
+# EV19 (specs/board-hactar19/spec.md)
+build-19:
+	cd crates/ui ; cargo build --bin ui --no-default-features --features bsp/board-hactar19,hal/stm32f405 --target=thumbv7em-none-eabihf --verbose
+
 
 flash:
 	cd crates/ui ; cargo flash --chip STM32F405RG --bin ui --no-default-features --features bsp/board-hactar12,hal/stm32f405 --target=thumbv7em-none-eabihf
@@ -20,6 +24,10 @@ flash:
 
 flash-A:
 	cd crates/ui ; cargo flash --chip STM32F405RG --bin ui --no-default-features --features bsp/board-blinkA,hal/stm32f405 --target=thumbv7em-none-eabihf
+
+
+flash-19:
+	cd crates/ui ; cargo flash --chip STM32F405RG --bin ui --no-default-features --features bsp/board-hactar19,hal/stm32f405 --target=thumbv7em-none-eabihf
 
 
 build-mgmt:
@@ -39,6 +47,11 @@ run-mgmt:
 test:
 	cargo test --workspace --lib --tests --bin ui  --no-default-features --features bsp/board-sim,hal/stm32f405,hal/std,ui/std,ui/exit  -- --test-threads=1
 	cargo test --workspace --doc  --no-default-features --features bsp/board-sim,hal/stm32f405,hal/std,ui/std,ui/exit  -- --test-threads=1
+
+
+# Host tests for EV19 board conformance against docs/board/hactar19-ioc.md
+test-19:
+	cargo test -p bsp --test hactar19_board --no-default-features --features bsp/board-hactar19,hal/stm32f405,hal/std,bsp/std -- --test-threads=1
 
 
 doc:

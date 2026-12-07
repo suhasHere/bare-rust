@@ -19,9 +19,11 @@ make -s run-sim
 
 step "host tests"
 make -s test
+make -s test-19
 
 step "ARM builds"
 make -s build
+make -s build-19
 make -s build-mgmt
 
 echo; echo "All checks passed."
