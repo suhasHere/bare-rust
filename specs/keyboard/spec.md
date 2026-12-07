@@ -55,6 +55,9 @@ reported as modifiers and produce no character.
   `Keyboard::get_key()` returns the oldest character, or 0 when the FIFO is empty.
 - **REQ-KEY-031** Scanning runs only on `board-hactar19`. Other boards keep their current
   `get_key` behaviour.
+- **REQ-KEY-032** On a board with a keyboard matrix, the PTT button MUST NOT also type characters.
+  `KeyboardTask` currently mocks a keyboard with PTT on boards without one, typing `A` and Enter.
+  `bsp::keyboard::HAS_MATRIX` tells the task which kind of board it is on.
 
 ## 3. Interfaces
 ```
@@ -70,6 +73,20 @@ The scanner logic is behind the `Matrix` trait so it can be tested on the host w
 - A full scan is 5 column writes and 5 row reads (about 1 us at 168 MHz).
 
 ## 5. Open questions
+- **Blocking for hardware use: are the column outputs safe?** REQ-KEY-001/002 copy the C++ scheme: the
+  selected column is driven high and every other column is driven low, push-pull. When two keys in
+  the same row are held, a high output connects to a low output through the switches, unless the
+  Q10 matrix has diodes (unknown, no datasheet). Common combinations do this:
+  - Shift+A or Shift+P: (2,3) with (0,3) or (1,3).
+  - Shift+F, J or K: (1,6) with (2..4,6).
+  - Sym+5, (, ) or -: (0,2) with (1..4,2).
+
+  The row level is then undefined and keys may repeat. KB_COL5 is PC15, which must not be used as
+  a current source (STM32F405 datasheet Table 7 note 3, p.60). Options:
+  - (a) Unselected columns become inputs (hi-Z) instead of driving low.
+  - (b) Active-low scan: open-drain columns and pull-up rows.
+
+  (a) is the smallest change and is recommended. Confirm on the bench either way.
 - Debounce of 20 ms or the C++ 200 ms? 200 ms limits how fast the same key can be retyped.
 - First repeat at 300 ms, or a longer initial delay (500 ms is common)?
 - The C++ code sets `Spk_Col = 0`, but Speaker is in column 4 of its own symbol map. That looks like a
