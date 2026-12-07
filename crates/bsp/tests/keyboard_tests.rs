@@ -79,6 +79,12 @@ mod tests {
         t + 100
     }
 
+    // REQ-KEY-032: the simulator has no matrix, so the PTT keyboard mock stays on there
+    #[test]
+    fn simulator_has_no_matrix() {
+        assert!(!bsp::keyboard::HAS_MATRIX);
+    }
+
     // REQ-KEY-001, REQ-KEY-003
     #[test]
     fn scan_drives_each_column_once_and_leaves_all_low() {
@@ -198,18 +204,80 @@ mod tests {
         assert_eq!(drain(&mut s), "\r\x08 $");
     }
 
-    // REQ-KEY-030
+    // REQ-KEY-030: with distinct keys, the first 16 are kept and the rest dropped
     #[test]
     fn queue_keeps_oldest_and_drops_newest_when_full() {
         assert_eq!(QUEUE_LEN, 16);
         let mut s = Scanner::new();
         let mut m = FakeMatrix::new();
+        // 20 different letters, in a fixed order
+        let keys = [
+            (0, 0),
+            (0, 1),
+            (0, 3),
+            (1, 0),
+            (1, 1),
+            (1, 2),
+            (1, 3),
+            (1, 4),
+            (1, 5),
+            (2, 0),
+            (2, 1),
+            (2, 2),
+            (2, 4),
+            (2, 5),
+            (2, 6),
+            (3, 0),
+            (3, 1),
+            (3, 2),
+            (3, 4),
+            (3, 5),
+        ];
         let mut t = 0;
-        for _ in 0..20 {
-            t = tap(&mut s, &mut m, 0, 0, t); // q x 20
+        for (col, row) in keys {
+            t = tap(&mut s, &mut m, col, row, t);
         }
-        assert_eq!(drain(&mut s).len(), 16);
+        assert_eq!(drain(&mut s), "qwaesdpxzrgtvcfuhybn"[..16]);
         assert_eq!(s.pop(), 0);
+    }
+
+    // REQ-KEY-020: Shift pressed in the same scan as a letter still applies (modifiers first)
+    #[test]
+    fn shift_in_the_same_scan_applies() {
+        let mut s = Scanner::new();
+        let mut m = FakeMatrix::new();
+        m.hold(0, 0); // Q, column 0
+        m.hold(1, 6); // left shift, column 1 (scanned after Q)
+        s.scan(&mut m, ms(0));
+        assert_eq!(drain(&mut s), "Q");
+    }
+
+    // REQ-KEY-021: Sym pressed in the same scan as a key still applies
+    #[test]
+    fn sym_in_the_same_scan_applies() {
+        let mut s = Scanner::new();
+        let mut m = FakeMatrix::new();
+        m.hold(0, 0); // Q -> '#'
+        m.hold(0, 2); // Sym
+        s.scan(&mut m, ms(0));
+        assert_eq!(drain(&mut s), "#");
+    }
+
+    // REQ-KEY-010: a bounce on release (open, then closed again inside 20 ms) types nothing extra
+    #[test]
+    fn release_bounce_is_ignored() {
+        let mut s = Scanner::new();
+        let mut m = FakeMatrix::new();
+        m.hold(1, 1); // S
+        s.scan(&mut m, ms(0));
+        m.let_go(1, 1);
+        s.scan(&mut m, ms(100)); // real release, accepted
+        m.hold(1, 1);
+        s.scan(&mut m, ms(105)); // bounce closed inside the window
+        m.let_go(1, 1);
+        s.scan(&mut m, ms(110));
+        s.scan(&mut m, ms(200));
+        assert_eq!(drain(&mut s), "s");
     }
 
     // REQ-KEY-012: debounce across the hourly timer wrap
@@ -224,6 +292,9 @@ mod tests {
         s.scan(&mut m, MicroSeconds::new(10_000)); // 15 ms later: still inside the window
         m.hold(2, 1);
         s.scan(&mut m, MicroSeconds::new(12_000));
+        // still held 45 ms after the press: no repeat yet. A plain wrapping_sub would have
+        // accepted the release at 10 ms and typed a second "g" here.
+        s.scan(&mut m, MicroSeconds::new(40_000));
         assert_eq!(drain(&mut s), "g");
     }
 }
