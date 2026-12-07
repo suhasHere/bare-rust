@@ -20,7 +20,7 @@
 //! use crate::hal::clock;
 //!
 //! fn main() {
-//!     clock::init( 16_000_000 );
+//!     clock::init(16_000_000, false);
 //!
 //!     let tx = gpio::Pin(cpu::GPIOA, 9);
 //!     let rx = gpio::Pin(cpu::GPIOA, 10);
@@ -104,9 +104,67 @@ pub fn init2(baud_rate: u64, tx_pin: gpio::Pin, rx_pin: gpio::Pin) {
     cpu::write!(USART2.cr1[RE;1], 1); // Receiver enable
 }
 
+/// Parity of a UART frame. Data is always 8 bits.
+#[cfg(feature = "stm32f405")]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Parity {
+    None,
+    Even,
+}
+
+/// USART_BRR (mantissa, fraction) for oversampling by 16 (RM0090 Rev 21 §30.3.4):
+/// USARTDIV = f_ck / (16 x baud). The fraction rounds to the nearest 1/16 and carries
+/// into the mantissa, as in the p.982 examples. Panics if the mantissa does not fit
+/// its 12 bits (§30.6.3).
+#[cfg(feature = "stm32f405")]
+pub fn brr_for(apb_freq: u64, baud_rate: u64) -> (u32, u32) {
+    // USARTDIV x 16, rounded
+    let div16: u64 = (apb_freq + baud_rate / 2) / baud_rate;
+    let mantissa: u64 = div16 >> 4;
+    let frac: u64 = div16 & 0xF;
+    assert!(mantissa <= 0xFFF, "baud rate too low for USART_BRR");
+    (mantissa as u32, frac as u32)
+}
+
+/// Initializes USART1 as 8N1.
 #[cfg(feature = "stm32f405")]
 #[inline(never)]
 pub fn init1(baud_rate: u64, tx_pin: gpio::Pin, rx_pin: gpio::Pin) {
+    init1_with(baud_rate, Parity::None, tx_pin, rx_pin);
+}
+
+/// USART1 frame and baud settings as read back from the registers.
+#[cfg(feature = "stm32f405")]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Usart1Config {
+    /// USART_CR1.M: 9-bit word (RM0090 Rev 21 §30.6.4)
+    pub nine_bit_word: bool,
+    /// USART_CR1.PCE
+    pub parity_enabled: bool,
+    /// USART_CR1.PS: 1 = odd
+    pub odd_parity: bool,
+    /// USART_BRR.DIV_Mantissa (§30.6.3)
+    pub mantissa: u32,
+    /// USART_BRR.DIV_Fraction
+    pub fraction: u32,
+}
+
+/// Reads back the USART1 frame and baud settings.
+#[cfg(feature = "stm32f405")]
+pub fn read_config1() -> Usart1Config {
+    Usart1Config {
+        nine_bit_word: cpu::read!(USART1.cr1[M;1]) == 1,
+        parity_enabled: cpu::read!(USART1.cr1[PCE;1]) == 1,
+        odd_parity: cpu::read!(USART1.cr1[PS;1]) == 1,
+        mantissa: cpu::read!(USART1.brr[DIV_Mantissa;12]),
+        fraction: cpu::read!(USART1.brr[DIV_Fraction;4]),
+    }
+}
+
+/// Initializes USART1 with 8 data bits, the given parity and 1 stop bit.
+#[cfg(feature = "stm32f405")]
+#[inline(never)]
+pub fn init1_with(baud_rate: u64, parity: Parity, tx_pin: gpio::Pin, rx_pin: gpio::Pin) {
     // enable USART1 & GPIO clock
     cpu::write!( RCC.apb2enr[USART1EN;1], 1);
     cpu::write!( RCC.ahb1enr[GPIOAEN;1], 1);
@@ -114,24 +172,27 @@ pub fn init1(baud_rate: u64, tx_pin: gpio::Pin, rx_pin: gpio::Pin) {
     tx_pin.alt_fun(7, false); // AF7 work for USART1 to 3
     rx_pin.alt_fun(7, false); // AF7 work for USART1 to 3
 
+    // M must not change during a transfer (RM0090 Rev 21 §30.6.4 p.1014), so disable UE first
+    cpu::write!( USART1.cr1[UE;1], 0);
+
     // set baud rate
     // UART 1 is on APB2 bus, which is 84MHz
-    let apb_freq: u64 = 84_000_000;
-    let div_fixed3: u64 = 1000 * apb_freq / (16 * baud_rate);
+    let (mantissa, frac) = brr_for(84_000_000, baud_rate);
+    cpu::write!( USART1.brr[DIV_Mantissa;12], mantissa); // bits 15:4
+    cpu::write!( USART1.brr[DIV_Fraction;4], frac);
 
-    let mantissa: u64 = div_fixed3 / 1000;
-    let frac: u64 = (div_fixed3 % 1000) * 16 / 1000;
-
-    cpu::write!( USART1.brr[DIV_Mantissa;12], mantissa as u32); // bits 15:4
-    cpu::write!( USART1.brr[DIV_Fraction;4], frac as u32);
-
-    cpu::write!( USART1.cr1[M;1], 0); // 8 data bits
-    let even_parity = false;
-    if even_parity {
-        cpu::write!( USART1.cr1[PCE;1], 1); // parity control enable
-        cpu::write!( USART1.cr1[PS;1], 0); // even parity
-    } else {
-        cpu::write!( USART1.cr1[PCE;1], 0); // no parity
+    // RM0090 Rev 21 §30.6.4 USART_CR1: parity takes the MSB of the word,
+    // so 8 data bits plus parity needs a 9-bit word (M=1)
+    match parity {
+        Parity::None => {
+            cpu::write!( USART1.cr1[M;1], 0); // 8 data bits
+            cpu::write!( USART1.cr1[PCE;1], 0); // no parity
+        }
+        Parity::Even => {
+            cpu::write!( USART1.cr1[M;1], 1); // 8 data bits + parity
+            cpu::write!( USART1.cr1[PCE;1], 1); // parity control enable
+            cpu::write!( USART1.cr1[PS;1], 0); // even parity
+        }
     }
     cpu::write!( USART1.cr2[STOP;2], 0b00); // 1 stop bit
 
@@ -419,7 +480,7 @@ mod tests {
 
     #[test]
     fn test_uart() {
-        clock::init(16_000_000);
+        clock::init(16_000_000, false);
 
         let tx = gpio::Pin(cpu::GPIOA, 9);
         let rx = gpio::Pin(cpu::GPIOA, 10);
