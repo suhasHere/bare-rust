@@ -60,14 +60,17 @@ mod tests {
     }
 
     /// Everything the scanner has queued, as a string.
+    /// Bounded: a queue that never empties fails here instead of growing `out`
+    /// until the host runs out of memory (a mutant of pop returning 1 would).
     fn drain(s: &mut Scanner) -> std::string::String {
         let mut out = std::string::String::new();
-        loop {
+        for _ in 0..=QUEUE_LEN {
             match s.pop() {
                 0 => return out,
                 c => out.push(c as char),
             }
         }
+        panic!("queue did not empty after {} pops", QUEUE_LEN);
     }
 
     /// Press (col,row) alone at time t, release 50 ms later, scanning at both points.
