@@ -127,14 +127,17 @@ mod tests {
     }
 
     /// Runs the whole init sequence and returns the waits it asked for.
+    /// Bounded: a driver whose init never ends fails here instead of growing `waits`
+    /// until the host runs out of memory (a mutant of init_step did exactly that).
     fn run_init(c: &mut Es8311<FakeEs8311>) -> Result<Vec<u32>, Error> {
         let mut waits = Vec::new();
-        let mut i = 0;
-        while let Some(wait) = c.init_step(i)? {
-            waits.push(wait);
-            i += 1;
+        for i in 0..=INIT_SEQUENCE.len() {
+            match c.init_step(i)? {
+                Some(wait) => waits.push(wait),
+                None => return Ok(waits),
+            }
         }
-        Ok(waits)
+        panic!("init_step did not end after {} steps", INIT_SEQUENCE.len());
     }
 
     /// The init table of spec REQ-AUDIO-005: (register, value).
