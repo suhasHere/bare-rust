@@ -65,5 +65,6 @@ reset is a separate question.
   with read-modify-write and the board's console settings.
 - PD2 (VOLUME_DOWN) needs a GPIOD base address. The generated `svd_stm32f405.rs` defines only
   GPIOA to GPIOC, so svd2rusty must emit GPIOD (#167) before it can be used.
-- Is the 12 MHz MCLK shared with the WM8960 (#171)?
+- Answered: the 12 MHz MCLK is shared with the audio codec, which on EV19 is the ES8311, not the
+  WM8960 (Quicr/hactar `hardware/ev19.2/audio.kicad_sch`, `firmware/ui/docs/ui-peripherals.md:163`).
 - Should USART1 use RTS/CTS? The schematic routes them, but ui.ioc doesn't enable them.
