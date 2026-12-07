@@ -39,10 +39,12 @@ pub struct M24c02<B: I2c> {
 }
 
 impl<B: I2c> M24c02<B> {
+    /// The device may still be in a write cycle if the MCU reset during tW, so the first
+    /// access ACK-polls first (REQ-EEPROM-009).
     pub fn new(bus: B) -> Self {
         M24c02 {
             bus,
-            write_pending: false,
+            write_pending: true,
         }
     }
 
@@ -54,28 +56,38 @@ impl<B: I2c> M24c02<B> {
         &mut self.bus
     }
 
-    /// True when the device can take a command. While a write cycle runs the device does
-    /// not acknowledge its address, so this sends only the address (DS9398 §5.1.3 p.13).
-    pub fn is_ready(&mut self) -> bool {
+    /// Whether the device can take a command. While a write cycle runs the device does not
+    /// acknowledge its address, so this sends only the address (DS9398 §5.1.3 p.13).
+    /// An address NACK means busy; any other bus error is returned (REQ-EEPROM-006).
+    pub fn is_ready(&mut self) -> Result<bool, Error> {
         if !self.write_pending {
-            return true;
+            return Ok(true);
         }
-        if self.bus.write(ADDRESS, &[]).is_ok() {
-            self.write_pending = false;
+        match self.bus.write(ADDRESS, &[]) {
+            Ok(()) => {
+                self.write_pending = false;
+                Ok(true)
+            }
+            Err(i2c::Error::NackAddress) => Ok(false),
+            Err(e) => Err(Error::Bus(e)),
         }
-        !self.write_pending
+    }
+
+    /// True if `len` bytes from `offset` fit in the memory, without overflowing (REQ-EEPROM-002).
+    fn in_range(offset: usize, len: usize) -> bool {
+        offset <= SIZE && len <= SIZE - offset
     }
 
     /// Reads `buffer.len()` bytes starting at `offset`: a random address read followed by a
     /// sequential read (DS9398 §5.2.1 p.15, REQ-EEPROM-003).
     pub fn read(&mut self, offset: usize, buffer: &mut [u8]) -> Result<(), Error> {
-        if offset + buffer.len() > SIZE {
+        if !Self::in_range(offset, buffer.len()) {
             return Err(Error::OutOfRange);
         }
         if buffer.is_empty() {
             return Ok(());
         }
-        if !self.is_ready() {
+        if !self.is_ready()? {
             return Err(Error::Busy);
         }
         self.bus
@@ -87,13 +99,13 @@ impl<B: I2c> M24c02<B> {
     /// to the end of the 16-byte page, so the device never rolls over (REQ-EEPROM-004).
     /// Does not wait for the write cycle (REQ-EEPROM-005); call `is_ready` before the next access.
     pub fn write(&mut self, offset: usize, data: &[u8]) -> Result<usize, Error> {
-        if offset + data.len() > SIZE {
+        if !Self::in_range(offset, data.len()) {
             return Err(Error::OutOfRange);
         }
         if data.is_empty() {
             return Ok(0);
         }
-        if !self.is_ready() {
+        if !self.is_ready()? {
             return Err(Error::Busy);
         }
 
@@ -111,7 +123,11 @@ impl<B: I2c> M24c02<B> {
                 Ok(n)
             }
             Err(i2c::Error::NackData) => Err(Error::WriteProtected),
-            Err(e) => Err(Error::Bus(e)),
+            Err(e) => {
+                // the data may have been accepted and a STOP sent, which starts tW (DS9398 p.10)
+                self.write_pending = true;
+                Err(Error::Bus(e))
+            }
         }
     }
 }
