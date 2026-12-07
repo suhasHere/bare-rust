@@ -144,21 +144,39 @@ mod tests {
         assert!(!info::DEBUG1_PIN.is_output());
     }
 
-    // REQ-KEY-002: columns are outputs that start low, rows are pull-down inputs
+    /// Columns are hi-Z: input mode, no pull (REQ-KEY-001, REQ-KEY-002).
+    fn assert_columns_hi_z() {
+        for pin in info::KB_COLS.iter() {
+            assert!(!pin.is_output(), "unselected columns must not drive");
+            assert!(
+                !pin.is_pull_down() && !pin.is_pull_up(),
+                "columns must float"
+            );
+        }
+    }
+
+    // REQ-KEY-002: after init, columns are hi-Z and rows are pull-down inputs
     #[test]
     fn keyboard_init_configures_the_matrix_pins() {
         hal::init_hse(info::CLOCK_HSE_FREQ, info::CLOCK_HSE_BYPASS);
         bsp::keyboard::Keyboard::new().init();
-        for pin in info::KB_COLS.iter() {
-            assert!(pin.is_output());
-            assert!(!pin.is_set_high(), "columns must start low");
-        }
+        assert_columns_hi_z();
         for pin in info::KB_ROWS.iter() {
             assert!(!pin.is_output());
             assert!(pin.is_pull_down(), "rows need pull-downs");
         }
         // REQ-KEY-032
         assert!(bsp::keyboard::HAS_MATRIX);
+    }
+
+    // REQ-KEY-001: a scan leaves every column hi-Z again
+    #[test]
+    fn scan_returns_columns_to_hi_z() {
+        hal::init_hse(info::CLOCK_HSE_FREQ, info::CLOCK_HSE_BYPASS);
+        let mut kb = bsp::keyboard::Keyboard::new();
+        kb.init();
+        kb.scan(hal::timer::MicroSeconds::new(0));
+        assert_columns_hi_z();
     }
 
     // REQ-EV19-002
