@@ -54,6 +54,7 @@
 pub mod clock;
 pub mod cpu;
 pub mod gpio;
+pub mod i2c;
 
 pub mod timer;
 pub mod uart;
