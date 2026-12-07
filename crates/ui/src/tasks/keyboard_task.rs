@@ -35,7 +35,8 @@ impl Task for KeyboardTask {
         _metrics: &mut Metrics,
     ) {
         // this uses the PTT button to mock the keyboard
-        let button_moch_keyboard = true;
+        // REQ-KEY-032: only on boards without a keyboard matrix
+        let button_moch_keyboard = !bsp::keyboard::HAS_MATRIX;
         if button_moch_keyboard {
             let (state, changed) = bsp.buttons.read_ptt();
             if changed {
@@ -49,6 +50,8 @@ impl Task for KeyboardTask {
             }
         }
 
+        // REQ-KEY-003: one matrix scan per task run (every 10 ms)
+        bsp.keyboard.scan(hal::timer::current_time());
         let key = bsp.keyboard.get_key();
         if key != 0 {
             let keyboard_msg = Msg::Keyboard { key: key as char };

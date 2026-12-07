@@ -51,7 +51,7 @@ use super::cpu::*;
 #[cfg(feature = "stm32f405")]
 pub use super::cpu::TIM_GEN as TIM2;
 
-const TIME_WRAP_AROUND: u32 = 3600 * 1000_000; // 1 hour@1Mhz
+pub const TIME_WRAP_AROUND: u32 = 3600 * 1000_000; // 1 hour@1Mhz
 
 #[cfg(feature = "stm32f405")]
 #[inline(never)]

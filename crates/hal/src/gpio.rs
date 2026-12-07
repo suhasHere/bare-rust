@@ -195,6 +195,30 @@ impl Pin {
 
     #[inline(never)]
     #[allow(dead_code)]
+    /// Input with no pull-up or pull-down: the pin floats (hi-Z).
+    /// RM0090 Rev 21 §8.4.4 GPIOx_PUPDR = 00, §8.4.1 GPIOx_MODER = 00 (input), MODER last.
+    pub fn input_floating(&self) {
+        let gpio = self.0;
+        let pin_num = self.1;
+
+        cpu::write!(gpio.pupdr[pin_num * 2; 2], 0b00);
+        cpu::write!(gpio.moder[pin_num * 2; 2], 0b00);
+    }
+
+    /// True if the pull-down is enabled (PUPDR = 10, RM0090 Rev 21 §8.4.4).
+    pub fn is_pull_down(&self) -> bool {
+        let gpio = self.0;
+        let pin_num = self.1;
+        cpu::read!(gpio.pupdr[pin_num * 2; 2]) == 0b10
+    }
+
+    /// True if the pull-up is enabled (PUPDR = 01, RM0090 Rev 21 §8.4.4).
+    pub fn is_pull_up(&self) -> bool {
+        let gpio = self.0;
+        let pin_num = self.1;
+        cpu::read!(gpio.pupdr[pin_num * 2; 2]) == 0b01
+    }
+
     pub fn pulldown(&self) {
         let gpio = self.0;
         let pin_num = self.1;
