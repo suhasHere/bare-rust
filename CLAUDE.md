@@ -9,6 +9,12 @@ Bare-metal Rust firmware for the Hactar device. No OS, no allocator, no async.
   crates/ui/src/tasks/mod.rs), and talk through `Channel` messages (`Msg` in crates/ui/src/msg.rs).
   Read Architecture.md before touching tasks, channels or messages.
 
+## Working on an issue
+- Use `/issue <n> [base]` (skill `issue-loop`): sources, Draft spec, failing tests, code,
+  red-green, mutation check, size check, independent review, fixes. It stops at human gates.
+- C++ reference firmware: `scripts/fetch-reference.sh` puts Quicr/hactar in `.reference/hactar`.
+  It is the reference for behaviour and configuration; datasheets win when they disagree.
+
 ## Build and test
 - `make run-sim`      run the UI on the host simulator board (board-sim)
 - `make test`         all host tests, single-threaded
@@ -47,3 +53,5 @@ Bare-metal Rust firmware for the Hactar device. No OS, no allocator, no async.
   (e.g. "Fix off-by-one in MicroSeconds::sub across a timer wrap").
 - Keep PRs under ~400 changed lines, not counting generated files. Split otherwise.
 - Fill in .github/pull_request_template.md: issue, datasheet pages consulted, how it was tested.
+- Shell: chain dependent steps with `&&`, never `;`. The shell is zsh, so `$FLAGS` does not split into words.
+  Never treat empty output as a pass.
