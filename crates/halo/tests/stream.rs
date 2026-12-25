@@ -350,7 +350,10 @@ fn requester_allows_eight_and_matches_out_of_order() {
     assert_eq!(req.outstanding(), 6, "a wrong Type keeps the slot");
     req.cancel(ids[3]);
     assert_eq!(req.outstanding(), 5);
-    assert_eq!(req.finish(&reply(ids[3], Type::SUBSCRIBE_OK)), Err(MatchError::UnknownId(ids[3])));
+    assert_eq!(
+        req.finish(&reply(ids[3], Type::SUBSCRIBE_OK)),
+        Err(MatchError::UnknownId(ids[3]))
+    );
     assert_eq!(req.start(Type(0), 0), None);
 }
 

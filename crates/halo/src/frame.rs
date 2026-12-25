@@ -1,7 +1,7 @@
 //! Frames: the header, a decoded frame, and encoding a message into a frame
 //! (§3.2).
 
-use crate::crc::crc32;
+use crate::crc::{Crc32, crc32};
 use crate::message::Message;
 use crate::types::{ErrorCode, RequestId, Type};
 use crate::wire::{DecodeError, EncodeError, Writer};
@@ -107,4 +107,80 @@ pub fn encode_error<'b>(
         reason,
     };
     encode_frame(buf, request.id, &msg)
+}
+
+/// Writes a frame with no buffer at all: the header, each piece of Value in
+/// turn, then the Checksum, handing each to `out` as it goes. For a link
+/// where bytes go straight to a UART, such as the console. The CRC is worked
+/// out along the way, so nothing is copied.
+///
+/// Nothing is written if the pieces add up to more than 1024 bytes.
+pub fn write_frame(
+    ty: Type,
+    id: RequestId,
+    value: &[&[u8]],
+    out: &mut dyn FnMut(&[u8]),
+) -> Result<(), EncodeError> {
+    let len = value.iter().map(|piece| piece.len()).sum::<usize>();
+    let len = u16::try_from(len)
+        .ok()
+        .filter(|&len| usize::from(len) <= MAX_VALUE)
+        .ok_or(EncodeError::TooLong)?;
+    let [t0, t1] = ty.0.to_be_bytes();
+    let [i0, i1] = id.0.to_be_bytes();
+    let [l0, l1] = len.to_be_bytes();
+    let header = [VERSION, 0, t0, t1, i0, i1, l0, l1];
+
+    let mut crc = Crc32::new();
+    out(&SYNC);
+    for piece in core::iter::once(&header[..]).chain(value.iter().copied()) {
+        crc.update(piece);
+        out(piece);
+    }
+    out(&crc.finish().to_be_bytes());
+    Ok(())
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod tests {
+    use super::*;
+    use crate::types::Tid;
+
+    #[test]
+    fn write_frame_matches_encode_frame() {
+        let mut buf = [0; MAX_FRAME];
+        let tid = Tid::new(4).unwrap();
+        let msg = Message::SendObj(crate::Object {
+            tid,
+            group: 1,
+            object: 2,
+            data: b"hi",
+        });
+        let expected = encode_frame(&mut buf, RequestId(0xFFFF), &msg).unwrap();
+
+        // the same Value, in three pieces
+        let value = &expected[HEADER_LEN..expected.len() - 4];
+        let (a, rest) = value.split_at(1);
+        let (b, c) = rest.split_at(10);
+        let mut written = [0u8; 64];
+        let mut n = 0;
+        write_frame(msg.ty(), RequestId(0xFFFF), &[a, b, c], &mut |bytes| {
+            written[n..n + bytes.len()].copy_from_slice(bytes);
+            n += bytes.len();
+        })
+        .unwrap();
+        assert_eq!(&written[..n], expected);
+    }
+
+    #[test]
+    fn write_frame_refuses_oversize_values_before_writing() {
+        let big = [0u8; MAX_VALUE];
+        let mut wrote = false;
+        let result = write_frame(Type::LOG, RequestId(0), &[&big, b"x"], &mut |_| {
+            wrote = true
+        });
+        assert_eq!(result, Err(EncodeError::TooLong));
+        assert!(!wrote);
+    }
 }

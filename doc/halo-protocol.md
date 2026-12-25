@@ -1351,6 +1351,110 @@ Commands available on the management interface to the Net chip:
 
 ---
 
+## 9. UI ⇄ MGMT link
+
+The UI chip's USART1 goes to the MGMT chip (STM32F072), which bridges it to
+USB for the console and the `ctl` host tool. This link uses HALO frames
+(§3) unchanged, with its own message set. It replaces the LINK format the
+link used before (§9.4).
+
+### 9.1 Roles
+
+- The roles are the reverse of the Net link: the **MGMT chip asks** and the
+  **UI answers**. Every request gets exactly one response with the
+  request's Request ID, or `Error` (§3.4).
+- Either side can send notifications (§9.2) at any time.
+- The link runs at the console rate (1,000,000 baud, 8N1, on EV19).
+
+### 9.2 Notifications
+
+Types 0x0580–0x05FF are notifications: one-way messages that get no
+response, not even `Error`. The sender uses Request ID 0. A receiver
+ignores a notification it does not know.
+
+### 9.3 Messages (0x05xx)
+
+| Request        | Type   | Response         | Type   | Purpose            |
+|----------------|--------|------------------|--------|--------------------|
+| `Ping`         | 0x0001 | `Pong`           | 0x0002 | Check the UI is up |
+| `GetHwVersion` | 0x0501 | `HwVersion`      | 0x0502 | Read EEPROM        |
+| `SetHwVersion` | 0x0503 | `SetHwVersionOk` | 0x0504 | Write EEPROM       |
+| `GetSframeKey` | 0x0505 | `SframeKey`      | 0x0506 | Read the key       |
+| `SetSframeKey` | 0x0507 | `SetSframeKeyOk` | 0x0508 | Write the key      |
+| `GetDeviceId`  | 0x0509 | `DeviceId`       | 0x050A | Read the device ID |
+| `SetDeviceId`  | 0x050B | `SetDeviceIdOk`  | 0x050C | Write it           |
+
+| Notification   | Type   | From | Purpose                       |
+|----------------|--------|------|-------------------------------|
+| `BatteryLevel` | 0x0581 | MGMT | Battery charge                |
+| `UsbPower`     | 0x0582 | MGMT | USB power connected           |
+| `Log`          | 0x0583 | UI   | One console log line          |
+
+```
+HwVersion, SetHwVersion {
+  Version (16),
+}
+
+SframeKey, SetSframeKey {
+  Key (128),
+}
+
+DeviceId, SetDeviceId {
+  Device ID (32),
+}
+
+BatteryLevel {
+  Percent (8),
+}
+
+UsbPower {
+  Connected (8),
+}
+
+Log {
+  Log Level (8),
+  Log Text (..),
+}
+```
+
+- **Version** is stored in 16 bits in the EEPROM.
+- **Key** is the 16-byte AES-128 SFrame key.
+- **Percent** is 0 to 100; **Connected** is 0 or 1. Other values are
+  ignored.
+- **Log Level** uses the values of §4.4.3, and Log Text is one UTF-8 line,
+  at most 1023 bytes.
+- `Get…` requests and the `…Ok` responses have an empty Value.
+- A request with a short Value gets `Error` with `Malformed`. A storage
+  write or read that fails gets `Error` with `Failed` and the reason
+  `eeprom`. (Error Code values are provisional, §8 item 2.)
+
+### 9.4 Compared with LINK
+
+LINK framed each message as `"LINK"`, Tag (16), Length (32) and Value, with
+no checksum and no Request ID. Each LINK tag maps to one HALO message. The
+hardware version was a little-endian u32 in LINK and is a u16 here, the size
+the EEPROM stores.
+
+| LINK tag                       | HALO                                 |
+|--------------------------------|--------------------------------------|
+| 0x20 Ping / 0x30 Pong          | `Ping` / `Pong` (no echoed data)     |
+| 0x22 / 0x23 Get/Set version    | `GetHwVersion` / `SetHwVersion`      |
+| 0x24 / 0x25 Get/Set SFrame key | `GetSframeKey` / `SetSframeKey`      |
+| 0x3D / 0x3E Get/Set device ID  | `GetDeviceId` / `SetDeviceId`        |
+| 0x3B battery, 0x3C USB         | `BatteryLevel`, `UsbPower`           |
+| 0x32, 0x33, 0x42 replies       | `HwVersion`, `SframeKey`, `DeviceId` |
+| 0x34 Ack                       | the request's own `…Ok` response     |
+| 0x35 Error (text)              | `Error` (code and reason)            |
+| 0x37 console log               | `Log`                                |
+
+The MGMT firmware and `ctl` must change to HALO at the same time as the UI.
+
+Reading the SFrame key over this link exposes it to anything on the USB
+console, as it did with LINK. Whether `GetSframeKey` should exist at all is
+an open question.
+
+---
+
 ## Appendix A. CRC-32 code
 
 Reference implementations of the HALO Checksum (§3.5) in C++ and Rust. Both

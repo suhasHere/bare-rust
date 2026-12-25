@@ -1,7 +1,8 @@
 //! # HALO
 //!
 //! HALO is the link protocol between the UI chip and the Net chip, defined in
-//! `doc/halo-protocol.md` (cited below as §N). This crate encodes and decodes
+//! `doc/halo-protocol.md` (cited below as §N). The UI ⇄ MGMT link uses the
+//! same frames with its own messages, in [`mgmt`]. This crate encodes and decodes
 //! HALO frames. It does not touch any hardware: the firmware moves the bytes,
 //! and this crate turns them into messages and back.
 //!
@@ -57,6 +58,7 @@ mod crc;
 mod decoder;
 mod frame;
 mod message;
+pub mod mgmt;
 mod requester;
 mod track;
 mod types;
@@ -64,7 +66,7 @@ mod wire;
 
 pub use crc::{Crc32, crc32};
 pub use decoder::{Decoder, RxError, Stats};
-pub use frame::{Frame, Header, encode_error, encode_frame};
+pub use frame::{Frame, Header, encode_error, encode_frame, write_frame};
 pub use message::{Mail, MailEvent, Message, Metric, MetricList, Object, RelayStats, Secret};
 pub use requester::{MatchError, Requester, Timeout};
 pub use track::{FullTrackName, Namespace};
