@@ -142,7 +142,28 @@ Each ring has one writer and one reader at a time, as `nstd::RingBuffer`
 requires. A `Frame` borrows the decoder, so the borrow checker stops it
 outliving the next `feed`.
 
-## 7. Decided here, to confirm
+## 7. The MGMT link
+
+USART1 to the MGMT chip carries the same frames, with the messages of §9.
+Traffic is a few small frames a second, so it keeps its interrupt driver.
+
+```
+ MGMT ──USART1 IRQ──▶ RX ring [256] ──read1──▶ Decoder ──▶ MgmtLink task
+                                                               │ reply
+ MGMT ◀──USART1 IRQ── TX ring [32] ◀─write1── mgmt::write ◀────┘
+                                      ▲
+               console log line ──────┘ (a `Log` notification)
+```
+
+- **No frame buffer on transmit.** `mgmt::write` hands the header, the fixed
+  fields, the trailing text and the CRC to `write1` in turn, working out the
+  CRC as it goes. Log lines are not copied.
+- **One format on the wire.** Console logs become `Log` notifications, so
+  MGMT parses only HALO, not HALO and LINK mixed.
+- **Roles reversed.** MGMT asks and the UI answers, and notifications
+  (battery, USB power, logs) get no response (§9.2).
+
+## 8. Decided here, to confirm
 
 - **Pins.** Checked against the EV19 board files in `Quicr/hactar`
   (`hardware/ev19`, `ev19.1`, `ev19.2` at `5b73cd0`; all three agree):
@@ -164,3 +185,5 @@ outliving the next `feed`.
   500 ms timeout (§8 item 6) are placeholders, each defined in one place.
 - **Net chip firmware** must run USART2 at 1 Mbaud and answer HALO; until it
   does, NetLink keeps pinging and reports the link down.
+- **MGMT firmware and `ctl`** (in the `link` repo) must switch from LINK to
+  HALO with this change, or the console and MgmtLink go quiet.

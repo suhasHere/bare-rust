@@ -118,13 +118,14 @@ flowchart LR
 
 ### Management Data Flow
 
-The MgmtLink task passes on messages from the MGMT CPU. It answers a
-`MgmtPing` itself. The Status task uses `BatteryLevel` and `UsbConnected`.
+The MgmtLink task speaks HALO to the MGMT CPU (`doc/halo-protocol.md`
+§9). It answers the MGMT CPU's requests itself, and passes on its battery
+and USB power notifications. The Status task uses `BatteryLevel` and
+`UsbConnected`.
 
 ```mermaid
 flowchart LR
-    A[MgmtLink] -->|MgmtPing| A
-    A -->|BatteryLevel| B[Status]
+    A[MgmtLink] -->|BatteryLevel| B[Status]
     A -->|UsbConnected| B
 ```
 

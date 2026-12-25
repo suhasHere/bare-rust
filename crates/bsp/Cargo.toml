@@ -8,6 +8,7 @@ license.workspace = true
 
 [dependencies]
 hal.workspace = true
+halo.workspace = true
 nstd.workspace = true
 
 [lib]

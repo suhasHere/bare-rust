@@ -25,6 +25,8 @@
 extern crate hal;
 
 use hal::uart;
+use halo::mgmt::{self, Message};
+use halo::{LogLevel, RequestId};
 
 #[cfg(feature = "std")]
 extern crate std;
@@ -41,44 +43,36 @@ impl Console {
     pub fn init(&self) {}
 }
 
+/// Sends one log line to the MGMT CPU, which passes it to the host, as a
+/// HALO `Log` notification (`doc/halo-protocol.md` §9). The frame is written
+/// straight to the UART a piece at a time, so the line is not copied.
+///
+/// Do not call this from an interrupt handler: it shares the UART with the
+/// MgmtLink task.
+pub fn log(level: LogLevel, line: &[u8]) {
+    if cfg!(feature = "std") {
+        #[cfg(feature = "std")]
+        for c in line {
+            std::print!("{}", *c as char);
+        }
+        return;
+    }
+    let msg = Message::Log { level, text: line };
+    let _ = mgmt::write(RequestId(0), &msg, &mut |bytes| {
+        for &byte in bytes {
+            uart::write1(byte);
+        }
+    });
+}
+
 pub trait Print {
     fn print_console(&self);
 }
 
 impl Print for [u8] {
-    /// Prints a slice of `u8` to the console.
+    /// Prints a slice of `u8` to the console, as one `Info` log line.
     fn print_console(&self) {
-        let s = self;
-
-        if cfg!(feature = "std") {
-            #[cfg(feature = "std")]
-            for c in s {
-                std::print!("{}", *c as char);
-            }
-            return;
-        }
-
-        const SYNC_WORD: [u8; 4] = *b"LINK";
-        for s in SYNC_WORD {
-            uart::write1(s);
-        }
-
-        // write TAG to uart
-        const UI_TO_CTL_LOGS: [u8; 2] = (0x37 as u16).to_be_bytes();
-        for t in UI_TO_CTL_LOGS {
-            uart::write1(t);
-        }
-
-        // write len to uart
-        let len: [u8; 4] = (s.len() as u32).to_be_bytes();
-        for l in len {
-            uart::write1(l);
-        }
-
-        // write value  to uart
-        for c in s {
-            uart::write1(*c);
-        }
+        log(LogLevel::INFO, self);
     }
 }
 

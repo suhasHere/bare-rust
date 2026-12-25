@@ -219,7 +219,7 @@ mod usart1_rx {
 
     /// Bytes received on USART1 and not read yet. `ISRUsart1` is the only
     /// producer and `read1` is the only consumer.
-    static USART1_RX_RING: RingBuffer<32> = RingBuffer::new();
+    static USART1_RX_RING: RingBuffer<256> = RingBuffer::new();
 
     /// Moves the received byte to the ring buffer. Called by `ISRUsart1`.
     #[cfg(not(feature = "std"))]

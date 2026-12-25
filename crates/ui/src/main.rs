@@ -12,7 +12,6 @@ extern crate nstd;
 
 use crate::channel::mpsc;
 
-use bsp::console::Print;
 use bsp::led;
 use bsp::led::Color;
 use nstd::log::{self, Level, info};
@@ -71,8 +70,9 @@ fn print_memory_sizes() {
 /// Sends one log line to the console. The whole line goes out in a single
 /// print, so it is a single packet on the link to the host. The host ends the
 /// line after each packet, but the simulator has to do it here.
-fn log_to_console(_level: Level, line: &[u8]) {
-    line.print_console();
+fn log_to_console(level: Level, line: &[u8]) {
+    // nstd levels count from Error = 1, HALO's from Error = 0
+    bsp::console::log(halo::LogLevel(level as u8 - 1), line);
     #[cfg(feature = "std")]
     std::println!();
 }
@@ -275,7 +275,6 @@ mod tests {
                 task_mgr.sender.send(Msg::Keyboard { key: '\r' });
             }
             if i == 15 {
-                task_mgr.sender.send(Msg::MgmtPing);
                 task_mgr.sender.send(Msg::BatteryLevel { percent: 50 });
                 task_mgr.sender.send(Msg::UsbConnected(true));
             }
