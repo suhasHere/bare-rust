@@ -108,9 +108,12 @@ pub mod info {
     pub const HAS_NET: bool = true;
     pub const NET_TX: gpio::Pin = gpio::Pin(cpu::GPIOA, 2);
     pub const NET_RX: gpio::Pin = gpio::Pin(cpu::GPIOA, 3);
-    pub const NET_BAUD: u64 = 460_800;
+    pub const NET_BAUD: u64 = 1_000_000; // HALO link rate (doc/halo-protocol.md §2)
 
-    // Pins to Net
+    // Pins to Net (doc/halo-protocol.md §2, §5.1). On EV19 each goes through
+    // 1 kΩ to the ESP32: PC2 to IO9, PC3 to IO8. NET_READY is the HALO
+    // mailbox, which the Net chip holds high while it has events waiting.
+    // UI_READY is media-allowed, driven high when the UI can take media.
     pub const UI_READY: gpio::Pin = gpio::Pin(cpu::GPIOC, 2);
     pub const NET_READY: gpio::Pin = gpio::Pin(cpu::GPIOC, 3);
 
@@ -210,7 +213,7 @@ pub mod info {
     pub const HAS_NET: bool = false;
     pub const NET_TX: gpio::Pin = gpio::Pin(cpu::GPIOA, 2);
     pub const NET_RX: gpio::Pin = gpio::Pin(cpu::GPIOA, 3);
-    pub const NET_BAUD: u64 = 460_800;
+    pub const NET_BAUD: u64 = 1_000_000; // HALO link rate (doc/halo-protocol.md §2)
 
     // Pins to Net
     pub const UI_READY: gpio::Pin = gpio::Pin(cpu::GPIOC, 2);
@@ -312,7 +315,7 @@ pub mod info {
     pub const HAS_NET: bool = false;
     pub const NET_TX: gpio::Pin = gpio::Pin(cpu::GPIOA, 2);
     pub const NET_RX: gpio::Pin = gpio::Pin(cpu::GPIOA, 3);
-    pub const NET_BAUD: u64 = 460_800;
+    pub const NET_BAUD: u64 = 1_000_000; // HALO link rate (doc/halo-protocol.md §2)
 
     // Pins to Net
     pub const UI_READY: gpio::Pin = gpio::Pin(cpu::GPIOC, 2);

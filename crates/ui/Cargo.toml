@@ -10,6 +10,7 @@ license.workspace = true
 hal.workspace = true
 bsp.workspace = true
 nstd.workspace = true
+halo.workspace = true
 
 [[bin]]
 name = "ui"

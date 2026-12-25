@@ -104,6 +104,7 @@ impl Data {
             Msg::AiButton(pressed) => self.ai_on = *pressed,
             Msg::BatteryLevel { percent } => self.battery_low = *percent < BATTERY_LOW_PERCENT,
             Msg::UsbConnected(connected) => self.charging = *connected,
+            Msg::WifiStatus(up) => self.wifi_ok = *up,
             Msg::TxtMsgIn { .. } => self.have_message = true,
             Msg::Keyboard { key } => {
                 // any key press means the user has seen the message
@@ -280,6 +281,7 @@ mod tests {
         assert!(colors(|d| d.hardware_ok = false) == (Color::Red, Color::Black));
         assert!(colors(|d| d.software_ok = false) == (Color::Red, Color::Red));
         assert!(colors(|d| d.wifi_ok = false) == (Color::Purple, Color::Black));
+        assert!(colors(|d| d.update(&Msg::WifiStatus(false))) == (Color::Purple, Color::Black));
         assert!(colors(|d| d.moq_ok = false) == (Color::Purple, Color::Purple));
         assert!(colors(|d| d.charging = true) == (Color::Yellow, Color::Yellow));
         assert!(colors(|d| d.battery_low = true) == (Color::Yellow, Color::Black));

@@ -136,6 +136,8 @@ impl BSP {
 
         self.inject.init();
 
+        self.netlink.init();
+
         // do after timer and console is up
         self.display.init();
 

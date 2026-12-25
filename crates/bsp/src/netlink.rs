@@ -1,42 +1,25 @@
 //! # NetLink Module
 //!
-//! This module provides functionality for sending and receiving messages to the NET CPU.
+//! The wires to the NET CPU (ESP32): USART2, which carries HALO frames
+//! (`doc/halo-protocol.md`), and two pins (§2):
+//!
+//! - the mailbox (`NET_READY`, PC3), which the Net chip holds high while it
+//!   has events waiting, and
+//! - media-allowed (`UI_READY`, PC2), which the UI drives high when it can
+//!   take media.
+//!
+//! The UART runs without flow control.
+//!
+//! This module only moves bytes and reads pins. The NetLink task speaks HALO.
+//! On a board without a Net chip every method does nothing.
 
 extern crate hal;
 
+use crate::board;
+use hal::uart;
+
 #[cfg(feature = "std")]
 extern crate std;
-
-/// Enum representing different types of NetLink messages.
-pub enum NetLinkMessage {
-    None,
-    OutMoqObject {
-        object_id: u32,
-        group_id: u32,
-        key_id: u32,
-        track_alias: u128,
-
-        enc_data_len: u32,
-        enc_data: [u32; 64],
-    },
-    InMoqObject {
-        object_id: u32,
-        group_id: u32,
-        key_id: u32,
-        track_alias: u128,
-
-        enc_data_len: u32,
-        enc_data: [u32; 64],
-    },
-    FetchMoqObject {
-        object_id: u32,
-        group_id: u32,
-        track_id: u128,
-    },
-    SubMoqObject {
-        track_alias: u128,
-    },
-}
 
 pub struct NetLink {}
 
@@ -46,17 +29,56 @@ impl crate::netlink::NetLink {
         crate::netlink::NetLink {}
     }
 
+    /// Sets up USART2 and the two pins. Media is not allowed until the
+    /// NetLink task has heard from the Net chip.
     #[inline(never)]
-    pub fn init(&self) {}
-
-    /// Queue a message to be sent to NET CPU
-    pub fn send(&self, _message: NetLinkMessage) {
-        // Send a message
+    pub fn init(&self) {
+        if !board::info::HAS_NET {
+            return;
+        }
+        uart::init2(
+            board::info::NET_BAUD,
+            board::info::NET_TX,
+            board::info::NET_RX,
+        );
+        board::info::NET_READY.input_pulldown();
+        board::info::UI_READY.output_push_pull();
+        board::info::UI_READY.low();
     }
 
-    // Check if there is a message from NET CPU and if so return it.
-    // If there is no message, return None.
-    pub fn receive(&self) -> NetLinkMessage {
-        NetLinkMessage::None
+    /// True if the board has a Net chip.
+    pub fn present(&self) -> bool {
+        board::info::HAS_NET
+    }
+
+    /// Lends `f` the bytes received from the Net chip, oldest first, and
+    /// drops as many as `f` returns. See `hal::uart::receive2`.
+    pub fn receive(&self, f: impl FnMut(&[u8]) -> usize) {
+        if board::info::HAS_NET {
+            uart::receive2(f);
+        }
+    }
+
+    /// Queues a whole frame to send to the Net chip. Returns false, and
+    /// sends nothing, if there is no room for it yet.
+    pub fn send(&self, frame: &[u8]) -> bool {
+        board::info::HAS_NET && uart::send2(frame)
+    }
+
+    /// True while the Net chip has mailbox events waiting.
+    pub fn mail_waiting(&self) -> bool {
+        board::info::HAS_NET && board::info::NET_READY.read()
+    }
+
+    /// Tells the Net chip whether the UI can take media.
+    pub fn allow_media(&self, allowed: bool) {
+        if !board::info::HAS_NET {
+            return;
+        }
+        if allowed {
+            board::info::UI_READY.high();
+        } else {
+            board::info::UI_READY.low();
+        }
     }
 }

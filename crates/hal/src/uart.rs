@@ -12,6 +12,7 @@
 //! - `flush_rx1`: Discards the received bytes that have not been read (STM32F405 only).
 //! - `rx_capacity1`: Returns the most received bytes that can be waiting to be read (STM32F405 only).
 //! - `empty1`: Returns true if there is no received byte to read.
+//! - `init2`, `receive2`, `send2`: USART2 to the Net chip, by DMA (STM32F405 only).
 //!
 //! On the STM32F405, `write1` puts the byte in a transmit ring buffer and the USART1 interrupt sends it.
 //! The same interrupt puts received bytes in a receive ring buffer, which `read1` takes them from.
@@ -390,6 +391,207 @@ mod usart1_dma {
 
 #[cfg(all(not(feature = "std"), feature = "stm32f405"))]
 pub use usart1_dma::write1_dma;
+
+/// USART2, the link to the Net chip, with DMA in both directions: DMA1
+/// channel 4, stream 5 receives and stream 6 transmits (RM0090 table 42).
+///
+/// Receive needs no interrupt. Stream 5 runs in circular mode over the
+/// receive ring's storage, so bytes land in RAM with no CPU time, and
+/// `receive2` reads the DMA's position (NDTR) to see how far it got.
+///
+/// Transmit never waits. `send2` copies a frame into the transmit ring and,
+/// if stream 6 is idle, starts it on the ring's oldest bytes. The stream 6
+/// interrupt releases the bytes it sent and starts the next run of them.
+#[cfg(all(not(feature = "std"), feature = "stm32f405"))]
+mod usart2 {
+    use super::*;
+    use core::sync::atomic::{AtomicUsize, Ordering, fence};
+    use nstd::ring::RingBuffer;
+
+    const CHANNEL: u32 = 4;
+
+    /// 20 ms of input at 1 Mbaud, so the reader has that long between calls.
+    const RX_SIZE: usize = 2048;
+    /// Room for one largest HALO frame (1040 bytes) while another is sent.
+    const TX_SIZE: usize = 2048;
+
+    /// The receive DMA is the only producer and `receive2` the only consumer.
+    static RX_RING: RingBuffer<RX_SIZE> = RingBuffer::new();
+    /// `send2` is the only producer. The consumer is `start_tx`, run either
+    /// by `send2` while stream 6 is idle or by `ISRDma1Stream6`, never both.
+    static TX_RING: RingBuffer<TX_SIZE> = RingBuffer::new();
+    /// Bytes stream 6 is sending, or 0 while it is idle.
+    static TX_SENDING: AtomicUsize = AtomicUsize::new(0);
+
+    const STREAM5_FLAGS: u32 = (1 << DMA1::hifcr::CTCIF5)
+        | (1 << DMA1::hifcr::CHTIF5)
+        | (1 << DMA1::hifcr::CTEIF5)
+        | (1 << DMA1::hifcr::CDMEIF5)
+        | (1 << DMA1::hifcr::CFEIF5);
+    const STREAM6_FLAGS: u32 = (1 << DMA1::hifcr::CTCIF6)
+        | (1 << DMA1::hifcr::CHTIF6)
+        | (1 << DMA1::hifcr::CTEIF6)
+        | (1 << DMA1::hifcr::CDMEIF6)
+        | (1 << DMA1::hifcr::CFEIF6);
+
+    /// Sets up USART2 for 8N1 at `baud_rate` and starts the receive DMA.
+    #[inline(never)]
+    pub fn init2(baud_rate: u64, tx_pin: gpio::Pin, rx_pin: gpio::Pin) {
+        cpu::write!( RCC.apb1enr[USART2EN;1], 1);
+        cpu::write!( RCC.ahb1enr[GPIOAEN;1], 1);
+        cpu::write!( RCC.ahb1enr[DMA1EN;1], 1);
+        // read back so the clocks are running before use
+        let _ = cpu::read!(RCC.ahb1enr);
+
+        tx_pin.alt_fun(7, false); // AF7 work for USART1 to 3
+        rx_pin.alt_fun(7, false);
+
+        // USART2 is on APB1, which is 42 MHz: 1 Mbaud divides exactly
+        let apb_freq: u64 = 42_000_000;
+        let div_fixed3: u64 = 1000 * apb_freq / (16 * baud_rate);
+        let mantissa: u64 = div_fixed3 / 1000;
+        let frac: u64 = (div_fixed3 % 1000) * 16 / 1000;
+        cpu::write!( USART2.brr[DIV_Mantissa;12], mantissa as u32);
+        cpu::write!( USART2.brr[DIV_Fraction;4], frac as u32);
+
+        cpu::write!( USART2.cr1[M;1], 0); // 8 data bits
+        cpu::write!( USART2.cr1[PCE;1], 0); // no parity
+        cpu::write!( USART2.cr2[STOP;2], 0b00); // 1 stop bit
+        cpu::write!( USART2.cr3[DMAR;1], 1); // receive by DMA
+        cpu::write!( USART2.cr3[DMAT;1], 1); // transmit by DMA
+
+        // Receive: stream 5, peripheral to memory, circular over the whole
+        // ring, so it never stops and needs no interrupt.
+        cpu::write!(DMA1.s5cr, 0);
+        while cpu::read!(DMA1.s5cr[EN;1]) != 0 {}
+        cpu::write!(DMA1.hifcr, STREAM5_FLAGS);
+        cpu::write!(DMA1.s5par, unsafe { ptr::addr_of!((*USART2).dr) } as u32);
+        cpu::write!(DMA1.s5m0ar, RX_RING.as_mut_ptr() as u32);
+        cpu::write!(DMA1.s5ndtr, RX_SIZE as u32);
+        let cr: u32 =
+            (CHANNEL << DMA1::s5cr::CHSEL) | (1 << DMA1::s5cr::MINC) | (1 << DMA1::s5cr::CIRC);
+        cpu::write!(DMA1.s5cr, cr);
+        fence(Ordering::SeqCst);
+        cpu::write!(DMA1.s5cr, cr | (1 << DMA1::s5cr::EN));
+
+        // Transmit: stream 6 is set up for each run of bytes by `start_tx`.
+        // ISER0 covers interrupts 0 to 31
+        cpu::write!(NVIC.iser0, 1 << IRQ::DMA1_Stream6);
+
+        cpu::write!( USART2.cr1[TE;1], 1); // transmit enable
+        cpu::write!( USART2.cr1[RE;1], 1); // receive enable
+        cpu::write!( USART2.cr1[UE;1], 1); // uart enable
+    }
+
+    /// Lends `f` the bytes received and not yet read, oldest first, and drops
+    /// as many as `f` returns. `f` is called once, or twice when the bytes
+    /// wrap around the end of the ring. Call `init2` first.
+    ///
+    /// The DMA only reaches unread bytes if this is called less often than
+    /// the ring fills (20 ms at 1 Mbaud). Then it overwrites them, and the
+    /// HALO checksum rejects the damaged frames.
+    ///
+    /// Do not call this from an interrupt handler: the ring allows only one
+    /// reader.
+    pub fn receive2(mut f: impl FnMut(&[u8]) -> usize) {
+        let ndtr = cpu::read!(DMA1.s5ndtr) as usize;
+        RX_RING.commit_to_position(RX_SIZE - ndtr);
+        for _ in 0..2 {
+            let (start, len) = RX_RING.used_region();
+            if len == 0 {
+                return;
+            }
+            // SAFETY: the region is published bytes inside the ring's static
+            // storage, and the DMA writes after them, not into them.
+            let bytes = unsafe { core::slice::from_raw_parts(start, len) };
+            let used = f(bytes);
+            RX_RING.consume(used);
+            if used < len {
+                return;
+            }
+        }
+    }
+
+    /// Queues `data` to be sent on USART2 by DMA and returns at once. Returns
+    /// false, and queues nothing, if the ring does not have room for all of
+    /// it, so a frame is never sent in part.
+    ///
+    /// Do not call this from an interrupt handler: the ring allows only one
+    /// writer.
+    pub fn send2(data: &[u8]) -> bool {
+        if TX_RING.free() < data.len() {
+            return false;
+        }
+        TX_RING.push_slice(data);
+        // While stream 6 is busy its interrupt will pick these bytes up. When
+        // it is idle no interrupt is pending, so starting it here is safe.
+        if TX_SENDING.load(Ordering::Acquire) == 0 {
+            start_tx();
+        }
+        true
+    }
+
+    /// Starts stream 6 on the oldest contiguous bytes in the transmit ring,
+    /// if there are any.
+    fn start_tx() {
+        let (start, len) = TX_RING.used_region();
+        TX_SENDING.store(len, Ordering::Release);
+        if len == 0 {
+            return;
+        }
+        // a stream can only be set up while it is disabled
+        cpu::write!(DMA1.s6cr, 0);
+        while cpu::read!(DMA1.s6cr[EN;1]) != 0 {}
+        cpu::write!(DMA1.hifcr, STREAM6_FLAGS);
+
+        cpu::write!(DMA1.s6par, unsafe { ptr::addr_of!((*USART2).dr) } as u32);
+        cpu::write!(DMA1.s6m0ar, start as u32);
+        cpu::write!(DMA1.s6ndtr, len as u32); // at most TX_SIZE
+
+        // bytes, memory to peripheral, stop at the end (not circular)
+        let cr: u32 = (CHANNEL << DMA1::s6cr::CHSEL)
+            | (1 << DMA1::s6cr::MINC)
+            | (0b01 << DMA1::s6cr::DIR)
+            | (1 << DMA1::s6cr::TCIE)
+            | (1 << DMA1::s6cr::TEIE);
+        cpu::write!(DMA1.s6cr, cr);
+        // the bytes must be in RAM before the DMA reads them
+        fence(Ordering::SeqCst);
+        cpu::write!(DMA1.s6cr, cr | (1 << DMA1::s6cr::EN));
+    }
+
+    /// Runs when stream 6 has handed its last byte to USART2, or failed.
+    /// Either way the bytes are done with: a lost frame is caught by the HALO
+    /// response timeout.
+    #[unsafe(no_mangle)]
+    #[inline(never)]
+    pub extern "C" fn ISRDma1Stream6() {
+        let flags = cpu::read!(DMA1.hisr);
+        if flags & ((1 << DMA1::hisr::TCIF6) | (1 << DMA1::hisr::TEIF6)) == 0 {
+            return;
+        }
+        cpu::write!(DMA1.hifcr, STREAM6_FLAGS);
+        TX_RING.consume(TX_SENDING.load(Ordering::Acquire));
+        start_tx();
+    }
+}
+
+#[cfg(all(not(feature = "std"), feature = "stm32f405"))]
+pub use usart2::{init2, receive2, send2};
+
+/// The simulator has no Net chip: nothing is received and nothing is sent.
+#[cfg(all(feature = "std", feature = "stm32f405"))]
+pub fn init2(_baud_rate: u64, _tx_pin: gpio::Pin, _rx_pin: gpio::Pin) {}
+
+/// The simulator has no Net chip, so nothing is ever received.
+#[cfg(all(feature = "std", feature = "stm32f405"))]
+pub fn receive2(_f: impl FnMut(&[u8]) -> usize) {}
+
+/// The simulator has no Net chip, so nothing can be sent.
+#[cfg(all(feature = "std", feature = "stm32f405"))]
+pub fn send2(_data: &[u8]) -> bool {
+    false
+}
 
 #[cfg(feature = "stm32f072")]
 pub fn write1(c: u8) {

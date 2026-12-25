@@ -72,6 +72,8 @@ pub enum Msg {
     },
     /// The MGMT CPU reports that USB power was connected (`true`) or removed (`false`).
     UsbConnected(bool),
+    /// The Net CPU reports that Wi-Fi came up (`true`) or went down (`false`).
+    WifiStatus(bool),
     //Shutdown,
     //AiButton(bool),
     //MoqObject { name: u128, group: u64, id: u64 },
