@@ -10,8 +10,8 @@ extern crate std;
 
 use crate::channel::mpsc;
 use crate::tasks::{
-    chat_mocha_task, crypto_task, mgmtlink_task, netlink_task, random_task, render_task,
-    status_task, text_edit_task,
+    chat_mocha_task, crypto_task, netlink_task, random_task, render_task, status_task,
+    text_edit_task,
 };
 use crate::{msg, tasks};
 use nstd::log::debug;
@@ -121,11 +121,6 @@ pub fn process(receiver: mpsc::Receiver<msg::Msg>, task_mgr: &mut tasks::TaskMgr
                 debug!("TxtMsgIn dispatched");
 
                 task_mgr.recv(&status_task::StatusTask {}, status_task::recv, &msg);
-            }
-            msg::Msg::MgmtPing => {
-                debug!("MgmtPing dispatched");
-
-                task_mgr.recv(&mgmtlink_task::MgmtLinkTask {}, mgmtlink_task::recv, &msg);
             }
             msg::Msg::BatteryLevel { percent } => {
                 let _ = percent;

@@ -1701,10 +1701,23 @@ Log {
   at most 1023 bytes.
 - `Get…` requests and the `…Ok` responses have an empty Value.
 - A request with a short Value gets `Error` with `Malformed`. The UI panics
-  if its EEPROM can not be read or written, so it does not answer then; a
-  board with no EEPROM reads every value as 0 and stores nothing. `Failed`
-  is kept for requests that are valid but can not be carried out. (Error
-  Code values are provisional, §8 item 2.)
+  if its EEPROM can not be read or written, so it does not answer then, and
+  reports the panic as below; a board with no EEPROM reads every value as 0
+  and stores nothing. `Failed` is kept for requests that are valid but can
+  not be carried out. (Error Code values are provisional, §8 item 2.)
+
+**Panics and faults.** When the UI panics or the CPU has a fault, it turns
+the LED red, turns interrupts off and sends its last lines as `Log` with
+Log Level `Error`: what happened, then one or two lines of backtrace with
+code addresses in hex, such as `BT 08001097 08001d1b`. It then stops until it
+is reset. These lines are at most 128 bytes, and anything but printable
+ASCII in them is sent as `?`.
+
+The panic can come while only part of a frame has been sent. Before the
+first of these lines, the UI sends 1040 spaces (the longest frame, §3.2).
+A receiver in the middle of a frame takes them as the rest of it, its
+checksum fails and it looks for the next `HALO` (§3.6); any spaces left are
+skipped as they are not in a frame.
 
 ### 9.4 Compared with LINK
 
@@ -1724,7 +1737,7 @@ the EEPROM stores.
 | 0x32, 0x33, 0x42, 0x43 replies   | `HwVersion`, `SframeKey`, `DeviceId`, `ExtraRandom` |
 | 0x34 Ack                         | the request's own `…Ok` response                    |
 | 0x35 Error (text)                | `Error` (code and reason)                           |
-| 0x37 console log                 | `Log`                                               |
+| 0x37 console log, panic report   | `Log`                                               |
 
 The LINK tags are the ones of `protocol.rs` in the `link` repository, which
 also defines audio, loopback, volume, log and stack messages that this

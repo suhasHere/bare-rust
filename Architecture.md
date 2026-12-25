@@ -167,13 +167,14 @@ flowchart LR
 
 ### Management Data Flow
 
-The MgmtLink task passes on messages from the MGMT CPU. It answers a
-`MgmtPing` itself. The Status task uses `BatteryLevel` and `UsbConnected`.
+The MgmtLink task speaks HALO to the MGMT CPU (`doc/halo-protocol.md`
+§9). It answers the MGMT CPU's requests itself, and passes on its battery
+and USB power notifications. The Status task uses `BatteryLevel` and
+`UsbConnected`.
 
 ```mermaid
 flowchart LR
-    A[MgmtLink] -->|MgmtPing| A
-    A -->|BatteryLevel| B[Status]
+    A[MgmtLink] -->|BatteryLevel| B[Status]
     A -->|UsbConnected| B
 ```
 
@@ -582,6 +583,11 @@ NET publishes everything after the channel ID. In the other direction it sends w
 got from the relay after a channel ID, which is always 0 for now.
 
 # Messages Between UI and MGMT
+
+> On this branch the UI speaks HALO to MGMT instead, with the messages of §9 of
+> `doc/halo-protocol.md`, and its log lines are HALO `Log` frames. This section
+> describes the LINK messages of `main`, which the MGMT firmware and `ctl` still use
+> until they switch.
 
 The UI and MGMT CPUs are connected by a UART with 8 data bits, no parity and 1 stop
 bit. On the EV19 board it runs at 1000000 baud. On the UI it is USART1.

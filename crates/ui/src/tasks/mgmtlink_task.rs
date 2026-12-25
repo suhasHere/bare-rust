@@ -1,124 +1,35 @@
-//! The TLV protocol on the serial link to the MGMT CPU.
+//! The MgmtLink task: answers the MGMT CPU over HALO (`doc/halo-protocol.md`
+//! §9) on USART1, which it shares with the console logs.
 //!
-//! `run` reads the bytes from MGMT and decodes each TLV. It answers requests itself, and
-//! sends reports such as the battery level to the other tasks as a `Msg`. `recv` gets a
-//! `Msg` from another task.
-//!
-//! `BSP::init` sets up the serial port, which is shared with the console, and `hal::uart`
-//! moves the bytes. See "Serial Links to NET and MGMT" in Architecture.md.
+//! The MGMT CPU asks for and sets the EEPROM values, and sends battery and
+//! USB power notifications, which are passed on to the Status task.
 
 use super::{Task, TaskData};
 use crate::metrics::Metrics;
 use crate::msg::Msg;
 use crate::tasks::TaskInfo;
 use hal::uart;
-use nstd::vec::Vec;
+use halo::mgmt::{self, EXTRA_RANDOM_LEN, Key, Message, SFRAME_KEY_LEN};
+use halo::{Decoder, ErrorCode, Header, RxError};
 use nstd::{debug, error, info, warn};
+
+/// The hardware versions that a `SetHwVersion` request can set
+const VALID_VERSIONS: core::ops::RangeInclusive<u16> = 12..=200;
 
 /// Structure representing the MgmtLink task.
 pub struct MgmtLinkTask {}
 
-/// Every TLV to or from MGMT starts with this.
-const SYNC_WORD: [u8; 4] = *b"LINK";
-
-/// The max size od data in a TLV from MGMT
-const MAX_RX_DATA: usize = 16;
-
-/// Size of the SFrame key, an AES-128 key
-const SFRAME_KEY_SIZE: usize = 16;
-
-/// The hardware versions that a set version request can set
-const VALID_VERSIONS: core::ops::RangeInclusive<u16> = 12..=200;
-
-/// Size of the extra random value
-const EXTRA_RANDOM_SIZE: usize = 16;
-
-// The set requests for these have to fit in rx_data
-const _: () = assert!(SFRAME_KEY_SIZE <= MAX_RX_DATA);
-const _: () = assert!(EXTRA_RANDOM_SIZE <= MAX_RX_DATA);
-
-/// Size of the sync, tag and length at the start of a TLV from MGMT
-const RX_HEADER_SIZE: usize = 10;
-
-/// Tags of the TLVs from MGMT.
-const TAG_PING: u16 = 0x20; // any data
-const TAG_GET_VERSION: u16 = 34; // no data
-const TAG_SET_VERSION: u16 = 35; // 4 bytes, big endian u32 in VALID_VERSIONS
-const TAG_GET_SFRAME_KEY: u16 = 0x24; // no data
-const TAG_SET_SFRAME_KEY: u16 = 0x25; // SFRAME_KEY_SIZE bytes
-const TAG_BATTERY_LEVEL: u16 = 59; // 1 byte, 0 to 100
-const TAG_USB_CONNECTED: u16 = 0x8E; // 1 byte, 0 or 1
-const TAG_GET_DEVICE_ID: u16 = 0x81; // no data
-const TAG_SET_DEVICE_ID: u16 = 0x8F; // 4 bytes, big endian u32
-const TAG_GET_EXTRA_RANDOM: u16 = 0x90; // no data
-const TAG_SET_EXTRA_RANDOM: u16 = 0x80; // EXTRA_RANDOM_SIZE bytes
-
-/// Tags of the TLVs sent to MGMT.
-const TAG_PONG: u16 = 0x30; // the data from the ping
-const TAG_VERSION: u16 = 0x32; // 4 bytes, big endian u32
-const TAG_SFRAME_KEY: u16 = 0x33; // SFRAME_KEY_SIZE bytes
-const TAG_ACK: u16 = 0x34; // no data
-const TAG_ERROR: u16 = 0x35; // text
-const TAG_DEVICE_ID: u16 = 0x42; // 4 bytes, big endian u32
-const TAG_EXTRA_RANDOM: u16 = 0x43; // EXTRA_RANDOM_SIZE bytes
-
-// The UART has to be able to hold a whole TLV, as the header and the value are
-// each only read once all of their bytes have arrived.
-const _: () = assert!(
-    uart::rx_capacity1() >= RX_HEADER_SIZE + MAX_RX_DATA,
-    "USART1 receive ring buffer is too small for a TLV with MAX_RX_DATA bytes"
-);
-
-/// Enum representing different types of MgmtLink messages.
-#[derive(Copy, Clone, PartialEq, Eq)]
-enum MgmtLinkMessage {
-    None,
-    /// Reply to a ping, with the same data as the ping.
-    OutPong {
-        data: Vec<u8, MAX_RX_DATA>,
-    },
-    /// Hardware version, the reply to a get version request.
-    OutVersion {
-        version: u16,
-    },
-    /// SFrame key, the reply to a get SFrame key request.
-    OutSframeKey {
-        key: [u8; SFRAME_KEY_SIZE],
-    },
-    /// Device ID, the reply to a get device ID request.
-    OutDeviceId {
-        device_id: u32,
-    },
-    /// Extra random value, the reply to a get extra random request.
-    OutExtraRandom {
-        extra_random: [u8; EXTRA_RANDOM_SIZE],
-    },
-    /// A request that has no other reply was done.
-    OutAck,
-    /// A request failed, with a short text that says why.
-    OutError {
-        reason: &'static [u8],
-    },
-}
-
 pub struct Data {
-    /// Bytes read from the UART. Statically allocated as part of `TaskData`.
-    rx_sync: [u8; 4], //
-    rx_tag: [u8; 2],
-    rx_len: [u8; 4],
-    have_heder: bool,
-    rx_data: [u8; MAX_RX_DATA],
+    /// Frames from MGMT are reassembled here. Statically allocated as part of
+    /// `TaskData`.
+    decoder: Decoder,
 }
 
 impl Data {
-    /// Creates a new `Data` instance with an empty buffer.
+    /// Creates a new `Data` instance with an empty decoder.
     pub const fn new() -> Self {
         Data {
-            rx_sync: [0; 4],
-            rx_tag: [0; 2],
-            rx_len: [0; 4],
-            have_heder: false,
-            rx_data: [0; MAX_RX_DATA],
+            decoder: Decoder::new(),
         }
     }
 }
@@ -131,171 +42,128 @@ const MGMTLINK_TASK_INFO: TaskInfo = TaskInfo {
     mem_budget_bytes: 1_024,
 };
 
-pub fn recv(
-    msg: &Msg,
-    _sender: &mut crate::mpsc::Sender<Msg>,
-    _bsp: &mut bsp::BSP,
-    task_data: &mut TaskData,
-    _metrics: &mut Metrics,
-) {
-    let _data = &mut task_data.mgmtlink;
+// Both secrets are returned in the same space
+const _: () = assert!(EXTRA_RANDOM_LEN == SFRAME_KEY_LEN);
 
-    match msg {
-        Msg::MgmtPing => {
-            // this message has no data to send back
-            send(MgmtLinkMessage::OutPong { data: Vec::new(0) });
-        }
-        _ => {}
+// Every frame MGMT sends must fit in the receive ring between two runs.
+const _: () = assert!(uart::rx_capacity1() >= 4 * (halo::HEADER_LEN + SFRAME_KEY_LEN + 4));
+
+/// Sends a frame to MGMT, a byte at a time through the USART1 transmit ring.
+///
+/// The UART is shared with the console, so do not call this from an
+/// interrupt handler: it could end up in the middle of a log line.
+fn write_to_mgmt(bytes: &[u8]) {
+    for &byte in bytes {
+        uart::write1(byte);
     }
 }
 
-/// Queue a message to be sent to MGMT CPU
+/// Answers one frame from MGMT. Returns the reply, if the frame needs one,
+/// and passes notifications on to the other tasks.
 ///
-/// The UART to the MGMT CPU is shared with the console, so do not call this
-/// from an interrupt handler: it could end up in the middle of a log line.
-fn send(message: MgmtLinkMessage) {
-    match message {
-        MgmtLinkMessage::OutVersion { version } => {
-            write_tlv(TAG_VERSION, &u32::from(version).to_be_bytes());
-        }
-        MgmtLinkMessage::OutSframeKey { key } => write_tlv(TAG_SFRAME_KEY, &key),
-        MgmtLinkMessage::OutDeviceId { device_id } => {
-            write_tlv(TAG_DEVICE_ID, &device_id.to_be_bytes());
-        }
-        MgmtLinkMessage::OutExtraRandom { extra_random } => {
-            write_tlv(TAG_EXTRA_RANDOM, &extra_random);
-        }
-        MgmtLinkMessage::OutAck => write_tlv(TAG_ACK, &[]),
-        MgmtLinkMessage::OutError { reason } => write_tlv(TAG_ERROR, reason),
-        MgmtLinkMessage::OutPong { data } => write_tlv(TAG_PONG, &data.data[..data.len()]),
-        MgmtLinkMessage::None => {}
-    }
-}
-
-/// Writes one TLV to the UART: sync word, tag, length and then the value.
-fn write_tlv(tag: u16, value: &[u8]) {
-    let tag = tag.to_be_bytes();
-    let len = (value.len() as u32).to_be_bytes();
-    for part in [&SYNC_WORD[..], &tag, &len, value] {
-        for byte in part {
-            uart::write1(*byte);
-        }
-    }
-}
-
-/// Parse one complete TLV received from the MGMT CPU and pass it on to the
-/// other tasks. A TLV with the wrong length or an invalid value is dropped.
-///
-/// Returns the reply to send to the MGMT CPU, or `MgmtLinkMessage::None` if
-/// there is none.
-///
-/// Only the first `len` bytes of `rx_data` belong to this TLV, the rest is left
-/// over from earlier ones.
-fn parse_tlv(
-    tag: u16,
-    len: u32,
-    rx_data: &[u8; MAX_RX_DATA],
+/// `key` is space for the secret a `GetSframeKey` or `GetExtraRandom` reply
+/// borrows.
+fn handle<'k>(
+    header: &Header,
+    value: &[u8],
     sender: &mut crate::mpsc::Sender<Msg>,
     info: &bsp::info::Info,
-) -> MgmtLinkMessage {
-    let Some(value) = rx_data.get(..len as usize) else {
-        error!("MgmtLink tag={} has bad length {}", tag, len);
-        return MgmtLinkMessage::None;
+    key: &'k mut [u8; SFRAME_KEY_LEN],
+) -> Option<Message<'k>> {
+    let msg = match Message::decode(header.ty, value) {
+        Ok(msg) => msg,
+        Err(_) => {
+            error!("MgmtLink type {} is too short", header.ty.0);
+            return header.ty.is_request().then_some(Message::Error {
+                request: header.ty,
+                code: ErrorCode::MALFORMED,
+                reason: b"",
+            });
+        }
     };
-
-    // The slice patterns also check that the length is right for the tag.
-    match (tag, value) {
-        (TAG_PING, _) => {
-            // MGMT checks that it gets the same data back
-            let mut data = Vec::new(0);
-            for byte in value {
-                data.push(*byte);
-            }
-            MgmtLinkMessage::OutPong { data }
+    match msg {
+        Message::Ping => Some(Message::Pong),
+        // The EEPROM values: reading or writing the EEPROM panics if it fails, and a board
+        // that has none reads 0 and stores nothing.
+        Message::GetHwVersion => Some(Message::HwVersion(info.get_hardware_version())),
+        Message::SetHwVersion(version) if !VALID_VERSIONS.contains(&version) => {
+            error!("MgmtLink hardware version {} is out of range", version);
+            Some(Message::Error {
+                request: header.ty,
+                code: ErrorCode::MALFORMED,
+                reason: b"version",
+            })
         }
-        (TAG_BATTERY_LEVEL, &[percent]) if percent <= 100 => {
-            sender.send(Msg::BatteryLevel { percent });
-            MgmtLinkMessage::None
-        }
-        (TAG_USB_CONNECTED, &[connected]) if connected <= 1 => {
-            sender.send(Msg::UsbConnected(connected == 1));
-            MgmtLinkMessage::None
-        }
-        (TAG_GET_VERSION, &[]) => MgmtLinkMessage::OutVersion {
-            version: info.get_hardware_version(),
-        },
-        (TAG_SET_VERSION, &[a, b, c, d]) => {
-            let version = u32::from_be_bytes([a, b, c, d]);
-            // The EEPROM only has space for a u16
-            let version = match u16::try_from(version) {
-                Ok(version) if VALID_VERSIONS.contains(&version) => version,
-                _ => {
-                    error!("MgmtLink hardware version {} is out of range", version);
-                    return MgmtLinkMessage::OutError { reason: b"version" };
-                }
-            };
+        Message::SetHwVersion(version) => {
             info.set_hardware_version(version);
             info!("MgmtLink set hardware version {}", version);
-            MgmtLinkMessage::OutAck
+            Some(Message::SetHwVersionOk)
         }
         // The key is the secret key in the EEPROM. Never log it.
-        (TAG_GET_SFRAME_KEY, &[]) => MgmtLinkMessage::OutSframeKey {
-            key: info.get_secret_key().to_be_bytes(),
-        },
-        (TAG_SET_SFRAME_KEY, value) if value.len() == SFRAME_KEY_SIZE => {
-            let mut key = [0; SFRAME_KEY_SIZE];
-            key.copy_from_slice(value);
-            // big endian, so the EEPROM holds the bytes in the order received
-            info.set_secret_key(u128::from_be_bytes(key));
-            info!("MgmtLink set SFrame key");
-            MgmtLinkMessage::OutAck
+        Message::GetSframeKey => {
+            *key = info.get_secret_key().to_be_bytes();
+            Some(Message::SframeKey(Key(key)))
         }
-        (TAG_GET_DEVICE_ID, &[]) => MgmtLinkMessage::OutDeviceId {
-            device_id: info.get_device_id(),
-        },
-        (TAG_SET_DEVICE_ID, &[a, b, c, d]) => {
+        Message::SetSframeKey(Key(new)) => {
             // big endian, so the EEPROM holds the bytes in the order received
-            let device_id = u32::from_be_bytes([a, b, c, d]);
+            info.set_secret_key(u128::from_be_bytes(*new));
+            info!("MgmtLink set SFrame key");
+            Some(Message::SetSframeKeyOk)
+        }
+        Message::GetDeviceId => Some(Message::DeviceId(info.get_device_id())),
+        Message::SetDeviceId(device_id) => {
             info.set_device_id(device_id);
             info!("MgmtLink set device ID {}", device_id);
-            MgmtLinkMessage::OutAck
+            Some(Message::SetDeviceIdOk)
         }
         // This is part of the seed of the random number generator. Never log it.
-        (TAG_GET_EXTRA_RANDOM, &[]) => MgmtLinkMessage::OutExtraRandom {
-            extra_random: info.get_extra_random().to_be_bytes(),
-        },
+        Message::GetExtraRandom => {
+            *key = info.get_extra_random().to_be_bytes();
+            Some(Message::ExtraRandom(Key(key)))
+        }
         // The random number generator only uses the new value after a restart
-        (TAG_SET_EXTRA_RANDOM, value) if value.len() == EXTRA_RANDOM_SIZE => {
-            let mut extra_random = [0; EXTRA_RANDOM_SIZE];
-            extra_random.copy_from_slice(value);
+        Message::SetExtraRandom(Key(new)) => {
             // big endian, so the EEPROM holds the bytes in the order received
-            let extra_random = u128::from_be_bytes(extra_random);
-            info.set_extra_random(extra_random);
+            info.set_extra_random(u128::from_be_bytes(*new));
             info!("MgmtLink set extra random");
-            MgmtLinkMessage::OutAck
+            Some(Message::SetExtraRandomOk)
         }
-        (
-            TAG_GET_VERSION | TAG_SET_VERSION | TAG_GET_SFRAME_KEY | TAG_SET_SFRAME_KEY
-            | TAG_GET_DEVICE_ID | TAG_SET_DEVICE_ID | TAG_GET_EXTRA_RANDOM | TAG_SET_EXTRA_RANDOM,
-            _,
-        ) => {
-            error!("MgmtLink invalid length for tag={} len={}", tag, len);
-            MgmtLinkMessage::OutError { reason: b"length" }
+        Message::BatteryLevel(percent) if percent <= 100 => {
+            sender.send(Msg::BatteryLevel { percent });
+            None
         }
-        (TAG_BATTERY_LEVEL | TAG_USB_CONNECTED, _) => {
-            error!("MgmtLink invalid data for tag={} len={}", tag, len);
-            MgmtLinkMessage::None
+        Message::UsbPower(connected) => {
+            sender.send(Msg::UsbConnected(connected));
+            None
         }
+        Message::Unknown { ty, .. } if ty.is_request() => {
+            warn!("MgmtLink unknown request type {}", ty.0);
+            Some(Message::Error {
+                request: ty,
+                code: ErrorCode::UNKNOWN_TYPE,
+                reason: b"",
+            })
+        }
+        // responses, and notifications that are not for the UI
         _ => {
-            warn!("MgmtLink unknown tag={} len={}", tag, len);
-            MgmtLinkMessage::None
+            debug!("MgmtLink ignored type {}", header.ty.0);
+            None
         }
     }
+}
+
+/// Answers a frame with a different protocol version (§3.3).
+fn version_mismatch(header: &Header) -> Option<Message<'static>> {
+    warn!("MgmtLink got version {} from MGMT", header.version);
+    header.ty.is_request().then_some(Message::Error {
+        request: header.ty,
+        code: ErrorCode::VERSION_MISMATCH,
+        reason: b"",
+    })
 }
 
 impl Task for MgmtLinkTask {
-    /// Method to execute the MgmtLink task.
-    /// Checks for a message from the MGMT CPU and passes it on to the other tasks.
+    /// Decodes what MGMT sent and answers each request.
     fn run(
         &self,
         sender: &mut crate::mpsc::Sender<Msg>,
@@ -303,65 +171,35 @@ impl Task for MgmtLinkTask {
         task_data: &mut TaskData,
         _metrics: &mut Metrics,
     ) {
-        // read any messages from the MGMT CPU
-        let available = uart::available1();
-        if (available >= RX_HEADER_SIZE) && (task_data.mgmtlink.have_heder == false) {
-            // read 4 bytes in sync
-            let received = &mut task_data.mgmtlink.rx_sync;
-            for byte in received.iter_mut() {
+        let decoder = &mut task_data.mgmtlink.decoder;
+        let mut chunk = [0u8; 32];
+        loop {
+            let n = uart::available1().min(chunk.len());
+            if n == 0 {
+                break;
+            }
+            for byte in &mut chunk[..n] {
                 *byte = uart::read1();
             }
-            //debug!("MgmtLink received sync {}", task_data.mgmtlink.rx_sync );
-
-            if task_data.mgmtlink.rx_sync != SYNC_WORD {
-                // Lost our place in the stream, so drop everything received so
-                // far and look for a header again in the next bytes to arrive.
-                error!("MgmtLink bad sync word, flushing receive buffer");
-                uart::flush_rx1();
-            } else {
-                // read 2 bytes into tag
-                let received = &mut task_data.mgmtlink.rx_tag;
-                for byte in received.iter_mut() {
-                    *byte = uart::read1();
+            let mut input = &chunk[..n];
+            while let Some(result) = decoder.feed(&mut input) {
+                let mut key = [0; SFRAME_KEY_LEN];
+                let (id, reply) = match result {
+                    Ok(frame) => (
+                        frame.header.id,
+                        handle(&frame.header, frame.value, sender, &bsp.info, &mut key),
+                    ),
+                    Err(RxError::VersionMismatch(header)) => (header.id, version_mismatch(&header)),
+                    Err(_) => {
+                        error!("MgmtLink dropped a damaged frame");
+                        continue;
+                    }
+                };
+                if let Some(reply) = reply {
+                    if mgmt::write(id, &reply, &mut write_to_mgmt).is_err() {
+                        error!("MgmtLink could not send type {}", reply.ty().0);
+                    }
                 }
-
-                // read 4 bytes into len
-                let received = &mut task_data.mgmtlink.rx_len;
-                for byte in received.iter_mut() {
-                    *byte = uart::read1();
-                }
-
-                let _tag: u16 = u16::from_be_bytes(task_data.mgmtlink.rx_tag);
-                let len: u32 = u32::from_be_bytes(task_data.mgmtlink.rx_len);
-
-                //debug!("MgmtLink received Tag {} len={}", tag, len );
-                if len as usize > MAX_RX_DATA {
-                    // The value would not fit in rx_data
-                    error!("MgmtLink length {} too long, flushing receive buffer", len);
-                    uart::flush_rx1();
-                } else {
-                    task_data.mgmtlink.have_heder = true;
-                }
-            }
-        }
-
-        if task_data.mgmtlink.have_heder {
-            let len: u32 = u32::from_be_bytes(task_data.mgmtlink.rx_len);
-            let available = uart::available1();
-            if available >= len as usize {
-                assert!(task_data.mgmtlink.rx_data.len() >= len as usize);
-                let received = &mut task_data.mgmtlink.rx_data[0..len as usize];
-                for byte in received.iter_mut() {
-                    *byte = uart::read1();
-                }
-
-                let tag: u16 = u16::from_be_bytes(task_data.mgmtlink.rx_tag);
-
-                debug!("MgmtLink received tag={} len={}", tag, len);
-                task_data.mgmtlink.have_heder = false;
-
-                let reply = parse_tlv(tag, len, &task_data.mgmtlink.rx_data, sender, &bsp.info);
-                send(reply);
             }
         }
     }
@@ -376,109 +214,162 @@ impl Task for MgmtLinkTask {
 mod tests {
     use super::*;
     use crate::channel::mpsc;
+    use halo::{LogLevel, RequestId, Type};
 
-    #[test]
-    fn test_parse_tlv() {
-        let (mut sender, receiver): (mpsc::Sender<Msg>, mpsc::Receiver<Msg>) = mpsc::channel();
+    /// Encodes `msg` from MGMT, decodes it as the UI would, and returns the
+    /// UI's reply and anything passed on to the other tasks.
+    fn exchange(msg: Message) -> (Option<std::vec::Vec<u8>>, Msg) {
+        let (mut sender, receiver) = mpsc::channel();
         let info = bsp::info::Info::new();
-
-        // Returns the message sent to the other tasks and the reply to MGMT.
-        let mut parse = |tag: u16, value: &[u8]| {
-            // bytes after the value are left over from earlier TLVs
-            let mut rx_data = [0xFF; MAX_RX_DATA];
-            rx_data[..value.len()].copy_from_slice(value);
-            let reply = parse_tlv(tag, value.len() as u32, &rx_data, &mut sender, &info);
-            let msg = receiver.recv();
-            assert!(receiver.recv() == Msg::None);
-            (msg, reply)
-        };
-        let sent = |msg: Msg| (msg, MgmtLinkMessage::None);
-        let failed = |reason: &'static [u8]| (Msg::None, MgmtLinkMessage::OutError { reason });
-
-        // the reply to a ping has the same data, and nothing from earlier TLVs
-        for ping in [&b""[..], b"hello", &[7; MAX_RX_DATA]] {
-            let (msg, reply) = parse(0x20, ping);
-            assert!(msg == Msg::None);
-            let MgmtLinkMessage::OutPong { data } = reply else {
-                panic!("no pong");
-            };
-            assert_eq!(&data.data[..data.len()], ping);
-        }
-
-        assert!(parse(59, &[0]) == sent(Msg::BatteryLevel { percent: 0 }));
-        assert!(parse(59, &[100]) == sent(Msg::BatteryLevel { percent: 100 }));
-        assert!(parse(59, &[101]) == sent(Msg::None));
-        assert!(parse(59, &[]) == sent(Msg::None));
-        assert!(parse(59, &[1, 2]) == sent(Msg::None));
-
-        assert!(parse(0x8E, &[0]) == sent(Msg::UsbConnected(false)));
-        assert!(parse(0x8E, &[1]) == sent(Msg::UsbConnected(true)));
-        assert!(parse(0x8E, &[2]) == sent(Msg::None));
-        assert!(parse(0x8E, &[]) == sent(Msg::None));
-
-        // The simulator has no EEPROM, so all the values are 0 and setting them does nothing
-        let replied = |reply: MgmtLinkMessage| (Msg::None, reply);
-        let ack = || replied(MgmtLinkMessage::OutAck);
-        assert!(parse(34, &[]) == replied(MgmtLinkMessage::OutVersion { version: 0 }));
-        assert!(parse(34, &[1]) == failed(b"length"));
-        assert!(parse(35, &[0, 0, 0, 19]) == ack());
-        assert!(parse(35, &[0, 0, 0, 12]) == ack());
-        assert!(parse(35, &[0, 0, 0, 200]) == ack());
-        assert!(parse(35, &[0, 0, 0, 0]) == failed(b"version"));
-        assert!(parse(35, &[0, 0, 0, 11]) == failed(b"version"));
-        assert!(parse(35, &[0, 0, 0, 201]) == failed(b"version"));
-        // 19 in the low bits must not hide that the rest is too big
-        assert!(parse(35, &[0, 0, 1, 19]) == failed(b"version"));
-        assert!(parse(35, &[0, 1, 0, 19]) == failed(b"version"));
-        assert!(parse(35, &[0, 1, 0, 0]) == failed(b"version"));
-        assert!(parse(35, &[0, 19]) == failed(b"length"));
-
-        assert!(parse(0x24, &[]) == replied(MgmtLinkMessage::OutSframeKey { key: [0; 16] }));
-        assert!(parse(0x24, &[1]) == failed(b"length"));
-        assert!(parse(0x25, &[7; 16]) == ack());
-        assert!(parse(0x25, &[7; 15]) == failed(b"length"));
-        assert!(parse(0x25, &[]) == failed(b"length"));
-
-        assert!(parse(0x81, &[]) == replied(MgmtLinkMessage::OutDeviceId { device_id: 0 }));
-        assert!(parse(0x81, &[1]) == failed(b"length"));
-        assert!(parse(0x8F, &[1, 2, 3, 4]) == ack());
-        assert!(parse(0x8F, &[1, 2, 3]) == failed(b"length"));
-        assert!(parse(0x8F, &[1, 2, 3, 4, 5]) == failed(b"length"));
-        assert!(parse(0x8F, &[]) == failed(b"length"));
-
-        assert!(
-            parse(0x90, &[])
-                == replied(MgmtLinkMessage::OutExtraRandom {
-                    extra_random: [0; 16]
-                })
-        );
-        assert!(parse(0x90, &[1]) == failed(b"length"));
-        assert!(parse(0x80, &[7; 16]) == ack());
-        assert!(parse(0x80, &[7; 15]) == failed(b"length"));
-        assert!(parse(0x80, &[]) == failed(b"length"));
-
-        assert!(parse(999, &[1]) == sent(Msg::None));
-
-        // a length that does not fit in the buffer must not panic
-        let too_long = MAX_RX_DATA as u32 + 1;
-        let reply = parse_tlv(59, too_long, &[0; MAX_RX_DATA], &mut sender, &info);
-        assert!(reply == MgmtLinkMessage::None);
+        let mut bytes = std::vec::Vec::new();
+        mgmt::write(RequestId(9), &msg, &mut |b| bytes.extend_from_slice(b)).unwrap();
+        let mut decoder = Decoder::new();
+        let mut input = &bytes[..];
+        let frame = decoder.feed(&mut input).unwrap().unwrap();
+        let mut key = [0; SFRAME_KEY_LEN];
+        let reply = handle(&frame.header, frame.value, &mut sender, &info, &mut key);
+        let reply = reply.map(|reply| {
+            let mut out = std::vec::Vec::new();
+            mgmt::write(frame.header.id, &reply, &mut |b| out.extend_from_slice(b)).unwrap();
+            out
+        });
+        let passed_on = receiver.recv();
         assert!(receiver.recv() == Msg::None);
-
         mpsc::init(); // clean up after test
+        (reply, passed_on)
+    }
+
+    /// The reply decoded, checked to carry the request's ID.
+    fn reply_of(bytes: &[u8]) -> (Type, std::vec::Vec<u8>) {
+        let mut decoder = Decoder::new();
+        let mut input = bytes;
+        let frame = decoder.feed(&mut input).unwrap().unwrap();
+        assert_eq!(frame.header.id, RequestId(9));
+        (frame.header.ty, frame.value.to_vec())
+    }
+
+    fn error_code(bytes: &[u8]) -> ErrorCode {
+        let (ty, value) = reply_of(bytes);
+        let Ok(Message::Error { code, .. }) = Message::decode(ty, &value) else {
+            panic!("expected Error, got type {:#x}", ty.0);
+        };
+        code
     }
 
     #[test]
-    fn test_send_replies() {
-        // make sure that sending does not panic
-        send(MgmtLinkMessage::OutPong { data: Vec::new(0) });
-        send(MgmtLinkMessage::OutVersion { version: 19 });
-        send(MgmtLinkMessage::OutSframeKey { key: [7; 16] });
-        send(MgmtLinkMessage::OutDeviceId { device_id: 7 });
-        send(MgmtLinkMessage::OutExtraRandom {
-            extra_random: [7; 16],
+    fn ping_gets_pong_with_the_same_id() {
+        let (reply, passed_on) = exchange(Message::Ping);
+        assert_eq!(reply_of(&reply.unwrap()).0, Type::PONG);
+        assert!(passed_on == Msg::None);
+    }
+
+    #[test]
+    fn power_notifications_go_to_the_status_task_and_get_no_reply() {
+        assert!(exchange(Message::BatteryLevel(0)) == (None, Msg::BatteryLevel { percent: 0 }));
+        assert!(exchange(Message::BatteryLevel(100)) == (None, Msg::BatteryLevel { percent: 100 }));
+        assert!(exchange(Message::BatteryLevel(101)) == (None, Msg::None));
+        assert!(exchange(Message::UsbPower(true)) == (None, Msg::UsbConnected(true)));
+        assert!(exchange(Message::UsbPower(false)) == (None, Msg::UsbConnected(false)));
+    }
+
+    #[test]
+    fn eeprom_requests_are_answered_in_the_simulator() {
+        // The simulator has no EEPROM, so every value reads as 0 and nothing is stored.
+        let key = [7; SFRAME_KEY_LEN];
+        let zero = [0; SFRAME_KEY_LEN];
+        for (msg, expected) in [
+            (Message::GetHwVersion, Message::HwVersion(0)),
+            (Message::SetHwVersion(19), Message::SetHwVersionOk),
+            (Message::SetHwVersion(12), Message::SetHwVersionOk),
+            (Message::SetHwVersion(200), Message::SetHwVersionOk),
+            (Message::GetSframeKey, Message::SframeKey(Key(&zero))),
+            (Message::SetSframeKey(Key(&key)), Message::SetSframeKeyOk),
+            (Message::GetDeviceId, Message::DeviceId(0)),
+            (Message::SetDeviceId(7), Message::SetDeviceIdOk),
+            (Message::GetExtraRandom, Message::ExtraRandom(Key(&zero))),
+            (
+                Message::SetExtraRandom(Key(&key)),
+                Message::SetExtraRandomOk,
+            ),
+        ] {
+            let (reply, passed_on) = exchange(msg);
+            let (ty, value) = reply_of(&reply.unwrap());
+            assert_eq!(Message::decode(ty, &value), Ok(expected), "{msg:?}");
+            assert!(passed_on == Msg::None);
+        }
+    }
+
+    #[test]
+    fn hardware_versions_out_of_range_are_not_written() {
+        for version in [0, 11, 201, u16::MAX] {
+            let (reply, _) = exchange(Message::SetHwVersion(version));
+            assert_eq!(
+                error_code(&reply.unwrap()),
+                ErrorCode::MALFORMED,
+                "{version}"
+            );
+        }
+    }
+
+    #[test]
+    fn short_and_unknown_requests_get_errors() {
+        let (mut sender, _receiver) = mpsc::channel();
+        let info = bsp::info::Info::new();
+        let mut key = [0; SFRAME_KEY_LEN];
+        let short = Header {
+            version: 1,
+            ty: Type::SET_DEVICE_ID,
+            id: RequestId(9),
+            len: 2,
+        };
+        let reply = handle(&short, &[1, 2], &mut sender, &info, &mut key);
+        assert!(matches!(
+            reply,
+            Some(Message::Error {
+                code: ErrorCode::MALFORMED,
+                ..
+            })
+        ));
+        mpsc::init();
+
+        let (reply, _) = exchange(Message::Unknown {
+            ty: Type(0x0521), // odd and outside 0x0580-0x05FF: a request
+            value: b"",
         });
-        send(MgmtLinkMessage::OutAck);
-        send(MgmtLinkMessage::OutError { reason: b"length" });
+        assert_eq!(error_code(&reply.unwrap()), ErrorCode::UNKNOWN_TYPE);
+    }
+
+    #[test]
+    fn notifications_and_responses_are_never_answered() {
+        for msg in [
+            Message::Log {
+                level: LogLevel::INFO,
+                text: b"hi",
+            },
+            Message::Pong,
+            Message::Unknown {
+                ty: Type(0x05F0),
+                value: b"",
+            },
+        ] {
+            assert!(exchange(msg).0.is_none(), "{msg:?}");
+        }
+    }
+
+    #[test]
+    fn other_versions_are_answered_with_an_error() {
+        let header = Header {
+            version: 2,
+            ty: Type::PING,
+            id: RequestId(9),
+            len: 0,
+        };
+        assert!(matches!(
+            version_mismatch(&header),
+            Some(Message::Error {
+                code: ErrorCode::VERSION_MISMATCH,
+                ..
+            })
+        ));
     }
 }
