@@ -7,10 +7,7 @@
 #[cfg(feature = "std")]
 extern crate std;
 
-use crate::moq::{
-    MAX_NAMESPACE_FIELD_SIZE, MAX_NAMESPACE_FIELDS, MAX_PAYLOAD_SIZE, MAX_TRACK_NAME_SIZE,
-    MoqChannelState, MoqChannelType,
-};
+use crate::moq::{MAX_PAYLOAD_SIZE, MoqChannelState};
 use nstd::vec::Vec;
 
 /// Enumeration representing different types of messages. Multiple task can
@@ -89,39 +86,10 @@ pub enum Msg {
     /// The NET CPU reports that the MoQ session with the relay became ready (`true`) or
     /// stopped being ready (`false`).
     MoqRelayStatus(bool),
-    /// Tells the NET CPU which track a channel id stands for. Send this before any other message
-    /// that uses the channel id.
-    MoqSetupChannel {
-        channel_id: u16,
-        channel_type: MoqChannelType,
-        /// The track namespace fields in order. If there are fewer, the ones at the end are empty.
-        namespace: [Vec<u8, MAX_NAMESPACE_FIELD_SIZE>; MAX_NAMESPACE_FIELDS],
-        /// Empty if, and only if, `channel_type` is `SubscribeTracks`.
-        track_name: Vec<u8, MAX_TRACK_NAME_SIZE>,
-    },
-    /// Asks the NET CPU to publish one object on the track that the channel was set up for.
-    MoqPublishObject {
-        channel_id: u16,
-        group_id: u64,
-        object_id: u64,
-        payload: Vec<u8, MAX_PAYLOAD_SIZE>,
-    },
-    /// Asks the NET CPU for one object of the track that the channel was set up for.
-    MoqGetObject {
-        channel_id: u16,
-        group_id: u64,
-        object_id: u64,
-    },
     /// The NET CPU reports the state of a channel.
     MoqChannelStatus {
         channel_id: u16,
         state: MoqChannelState,
-    },
-    /// The NET CPU reports that it got an object, without the payload.
-    MoqGotObject {
-        channel_id: u16,
-        group_id: u64,
-        object_id: u64,
     },
     /// An object from the NET CPU.
     MoqObject {

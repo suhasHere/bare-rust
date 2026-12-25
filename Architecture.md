@@ -92,47 +92,39 @@ flowchart LR
 
 ```mermaid
 flowchart LR
-    A[NetLink] -->|MoqGotObject| C[ChatMocha]
-    C -->|MoqGetObject| A
-    A -->|MoqObject| C
+    A[NetLink] -->|MoqObject| C[ChatMocha]
     A -->|CurrentTime| C
     C -->|print| J[Render]
 ```
 
 ### Chat and Roster Channels
 
-ChatMocha uses these MoQ channels:
+ChatMocha publishes two tracks of this device, both named after its device ID:
+its chat track, with the text that the user enters, and its roster track. When
+the relay becomes ready it also gets the rosters of everyone in the room, on one
+`SubscribeTracks` channel for the namespace of the roster tracks, and subscribes
+to the chat tracks of the other devices, which it gets three ways:
 
-| Channel | Constant                    | Type             | Track                              |
-|---------|-----------------------------|------------------|------------------------------------|
-| 0       | `ROSTER_PUB_CHANNEL`        | publish          | roster of this device              |
-| 1       | `ROSTER_SUB_TRACKS_CHANNEL` | subscribe tracks | rosters of all the devices         |
-| 2       | `CHAT_PUB_CHANNEL`          | publish          | chat of this device                |
-| 3 to 4  |                             |                  | not used                           |
-| 5 to 31 | `FIRST_CHAT_SUB_CHANNEL`    | subscribe        | chat of one other device each      |
+- from the roster of each device: the roster of this device is ignored, and one
+  with the status `departed` frees the channel of that device's chat track;
+- from the configuration (none yet);
+- from NET, which reports the tracks under the namespace of the chat room.
 
-When the relay becomes ready, ChatMocha sets up channels 0 to 2, one each time that it
-runs, with a `MoqSetupChannel` message that NetLink sends to NET. It does not subscribe to
-the chat of any device yet.
+NetLink gives each track one of 32 channels, and the channel number says
+nothing about the track. The tracks of this device take 3, which leaves 29 for
+the chat tracks of other devices. When all 32 are in use, a new track takes the
+channel of the oldest track from a less important source, in the order found
+(from a roster or reported by NET), configuration, and the tracks of this
+device. Messages are printed with the device ID of the sender in front, such as
+`3< Hello`.
 
-After that, and once NET has sent the time, ChatMocha publishes one roster object.
-It is JSON with the user ID, display name, device ID, time of joining and status.
-For now the user ID is the device ID, and both are integers. It is published again
-every 30 seconds, and each time that the relay becomes ready, so that devices that
-connect later also get it.
+Once the roster track is ready and NET has sent the time, ChatMocha publishes
+one roster object. It is JSON with the user ID, display name, device ID, time of
+joining and status. For now the user ID is the device ID, and both are integers.
+It is published again every 30 seconds, and each time that the relay becomes
+ready, so that devices that connect later also get it.
 
-Channel 1 gets the rosters of all the devices, including this one. When one arrives:
-
-- The roster of this device, and one with the status `departed`, are ignored.
-- If there is no channel for the device yet, it gets the first free one of channels 5 to 31,
-  and ChatMocha subscribes to its chat. If none is free, ChatMocha logs a warning.
-- If the channel for the device has failed, it is set up again.
-
-A device keeps its channel until the UI restarts. If the relay goes away and comes back,
-the channels of the known devices are set up again. So a device can receive text from at
-most 27 others. The text is printed with the device ID in front, such as `3< Hello`.
-
-Text that the user enters is published on channel 2, as a JSON message in the format of
+Text that the user enters is published on its chat track, as a JSON message in the format of
 section 4.3 of the MOCHA chat draft:
 
 ```json
@@ -151,7 +143,7 @@ section 4.3 of the MOCHA chat draft:
 
 When a message arrives, the text of types 1 (text) and 2 (edit) is printed. An edit is
 printed like a new message. Other types are only logged. A message that is not valid, or that
-has another device ID than the one that the channel is for, is logged and ignored.
+has another device ID than the one in the track name of its channel, is logged and ignored.
 
 ### Outbound Audio Data Flow
 
@@ -326,6 +318,12 @@ read and write bytes. The pins and baud rates for each board are in `board.rs`.
 The MGMT link shares USART1 with the console, so `BSP::init` sets it up, using
 `CONSOLE_BAUD`. `mgmtlink.rs` is only a placeholder.
 
+> On this branch the NET link is different: it carries HALO frames
+> (`doc/halo-protocol.md`), which USART2 moves by DMA, and ChatMocha calls
+> `netlink_task::setup_channel`, `subscribe_namespace` and `publish_object` directly
+> instead of sending a `Msg`. See `doc/halo-integration-design.md`. The sections below
+> describe `main`.
+
 ## Sending
 
 Tasks do not call the link tasks directly. They send a `Msg`, defined in `msg.rs`, and
@@ -347,6 +345,11 @@ publish an object:
 The MgmtLink task answers most requests from MGMT itself, without sending a `Msg`.
 
 # Messages Between UI and NET
+
+> On this branch the UI speaks HALO to NET instead, as specified in
+> `doc/halo-protocol.md` and described in `doc/halo-integration-design.md`. This
+> section describes the LINK messages of `main` and the C++ NET firmware, which HALO
+> replaces.
 
 The UI and NET CPUs are connected by a UART that runs at 460800 baud, with 8 data
 bits, no parity and 1 stop bit. On the UI it is USART2.
