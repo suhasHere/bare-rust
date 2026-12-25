@@ -1,0 +1,16 @@
+[package]
+name = "halo"
+description = "HALO, the link protocol between the UI and Net chips"
+authors.workspace = true
+edition.workspace = true
+version.workspace = true
+repository.workspace = true
+license.workspace = true
+
+# No dependencies, including dev-dependencies: everything is in `core`.
+[dependencies]
+
+[lib]
+name = "halo"
+path = "src/lib.rs"
+bench = false
