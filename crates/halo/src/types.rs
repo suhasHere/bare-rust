@@ -124,13 +124,51 @@ impl Type {
     pub const INJECT_EVENT: Type = Type(0x0405);
     /// `InjectEventOk`
     pub const INJECT_EVENT_OK: Type = Type(0x0406);
+    /// `GetHwVersion` (UI ⇄ MGMT, §9)
+    pub const GET_HW_VERSION: Type = Type(0x0501);
+    /// `HwVersion` (UI ⇄ MGMT, §9)
+    pub const HW_VERSION: Type = Type(0x0502);
+    /// `SetHwVersion` (UI ⇄ MGMT, §9)
+    pub const SET_HW_VERSION: Type = Type(0x0503);
+    /// `SetHwVersionOk` (UI ⇄ MGMT, §9)
+    pub const SET_HW_VERSION_OK: Type = Type(0x0504);
+    /// `GetSframeKey` (UI ⇄ MGMT, §9)
+    pub const GET_SFRAME_KEY: Type = Type(0x0505);
+    /// `SframeKey` (UI ⇄ MGMT, §9)
+    pub const SFRAME_KEY: Type = Type(0x0506);
+    /// `SetSframeKey` (UI ⇄ MGMT, §9)
+    pub const SET_SFRAME_KEY: Type = Type(0x0507);
+    /// `SetSframeKeyOk` (UI ⇄ MGMT, §9)
+    pub const SET_SFRAME_KEY_OK: Type = Type(0x0508);
+    /// `GetDeviceId` (UI ⇄ MGMT, §9)
+    pub const GET_DEVICE_ID: Type = Type(0x0509);
+    /// `DeviceId` (UI ⇄ MGMT, §9)
+    pub const DEVICE_ID: Type = Type(0x050A);
+    /// `SetDeviceId` (UI ⇄ MGMT, §9)
+    pub const SET_DEVICE_ID: Type = Type(0x050B);
+    /// `SetDeviceIdOk` (UI ⇄ MGMT, §9)
+    pub const SET_DEVICE_ID_OK: Type = Type(0x050C);
+    /// `GetExtraRandom` (UI ⇄ MGMT, §9)
+    pub const GET_EXTRA_RANDOM: Type = Type(0x050D);
+    /// `ExtraRandom` (UI ⇄ MGMT, §9)
+    pub const EXTRA_RANDOM: Type = Type(0x050E);
+    /// `SetExtraRandom` (UI ⇄ MGMT, §9)
+    pub const SET_EXTRA_RANDOM: Type = Type(0x050F);
+    /// `SetExtraRandomOk` (UI ⇄ MGMT, §9)
+    pub const SET_EXTRA_RANDOM_OK: Type = Type(0x0510);
+    /// `BatteryLevel` (UI ⇄ MGMT, §9)
+    pub const BATTERY_LEVEL: Type = Type(0x0581);
+    /// `UsbPower` (UI ⇄ MGMT, §9)
+    pub const USB_POWER: Type = Type(0x0582);
+    /// `Log` (UI ⇄ MGMT, §9)
+    pub const LOG: Type = Type(0x0583);
     /// `Error`
     pub const ERROR: Type = Type(0xFFFF);
 }
 
 /// Every Type this version knows, with its message name. Built from the
 /// constants above, so a name cannot drift from its value.
-const NAMES: [(Type, &str); 57] = [
+const NAMES: [(Type, &str); 76] = [
     (Type::PING, "Ping"),
     (Type::PONG, "Pong"),
     (Type::SET_TRACK, "SetTrack"),
@@ -187,6 +225,25 @@ const NAMES: [(Type, &str); 57] = [
     (Type::TEST_MODE, "TestMode"),
     (Type::INJECT_EVENT, "InjectEvent"),
     (Type::INJECT_EVENT_OK, "InjectEventOk"),
+    (Type::GET_HW_VERSION, "GetHwVersion"),
+    (Type::HW_VERSION, "HwVersion"),
+    (Type::SET_HW_VERSION, "SetHwVersion"),
+    (Type::SET_HW_VERSION_OK, "SetHwVersionOk"),
+    (Type::GET_SFRAME_KEY, "GetSframeKey"),
+    (Type::SFRAME_KEY, "SframeKey"),
+    (Type::SET_SFRAME_KEY, "SetSframeKey"),
+    (Type::SET_SFRAME_KEY_OK, "SetSframeKeyOk"),
+    (Type::GET_DEVICE_ID, "GetDeviceId"),
+    (Type::DEVICE_ID, "DeviceId"),
+    (Type::SET_DEVICE_ID, "SetDeviceId"),
+    (Type::SET_DEVICE_ID_OK, "SetDeviceIdOk"),
+    (Type::GET_EXTRA_RANDOM, "GetExtraRandom"),
+    (Type::EXTRA_RANDOM, "ExtraRandom"),
+    (Type::SET_EXTRA_RANDOM, "SetExtraRandom"),
+    (Type::SET_EXTRA_RANDOM_OK, "SetExtraRandomOk"),
+    (Type::BATTERY_LEVEL, "BatteryLevel"),
+    (Type::USB_POWER, "UsbPower"),
+    (Type::LOG, "Log"),
     (Type::ERROR, "Error"),
 ];
 
@@ -199,10 +256,16 @@ impl Type {
             .map(|(_, name)| *name)
     }
 
-    /// True for a request. Requests have odd Types (§4.7), and `Error` is a
-    /// response.
+    /// True for a request. Requests have odd Types (§4.7). `Error` is a
+    /// response, and notifications get no response at all.
     pub const fn is_request(self) -> bool {
-        self.0 & 1 == 1 && self.0 != Type::ERROR.0
+        self.0 & 1 == 1 && self.0 != Type::ERROR.0 && !self.is_notification()
+    }
+
+    /// True for a notification: a message sent without expecting a
+    /// response, with Request ID 0 (§9.2).
+    pub const fn is_notification(self) -> bool {
+        self.0 >= 0x0580 && self.0 <= 0x05FF
     }
 
     /// The Type of the normal response to this request: the next even value
@@ -267,6 +330,9 @@ impl ErrorCode {
     /// Provisional: the Net chip has no room for another one, for example
     /// another namespace subscription (§4.3.11).
     pub const LIMIT_REACHED: ErrorCode = ErrorCode(5);
+    /// Provisional: valid request, but carrying it out failed, for example a
+    /// storage write.
+    pub const FAILED: ErrorCode = ErrorCode(6);
 }
 
 /// Why a subscription or publication ended (§5.3).
@@ -396,6 +462,8 @@ mod tests {
         assert_eq!(Type(0x011D).name(), None);
         assert_eq!(Type::ERROR.name(), Some("Error"));
         assert_eq!(Type(0x0500).name(), None);
+        assert_eq!(Type::LOG.name(), Some("Log"));
+        assert!(Type::LOG.is_notification() && !Type::LOG.is_request());
         assert_eq!(Type(0).name(), None);
     }
 

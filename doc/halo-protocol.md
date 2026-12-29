@@ -165,9 +165,10 @@ empty. It is at most 1020 bytes, so the message fits in 1024 (§3.2).
 
 This document names these Error Codes: `VersionMismatch` (§3.3),
 `UnknownType` (the receiver does not know the request's Type, §4.7),
-`Malformed` (a field is missing or out of range), `InvalidState` (the request is valid
-but not allowed now, for example on a TID that is not bound) and
-`LimitReached` (the Net chip has no room for another one, §4.3.11). Their
+`Malformed` (a field is missing or out of range), `InvalidState` (the
+request is valid but not allowed now, for example on a TID that is not
+bound), `LimitReached` (the Net chip has no room for another one, §4.3.11)
+and `Failed` (the request is valid but carrying it out failed, §9). Their
 values are not assigned yet (§8).
 
 Type values are assigned in §4.7.
@@ -1162,6 +1163,7 @@ request from a lost one.
 | Status   | 0x0200–0x02FF | §4.4    |
 | Config   | 0x0300–0x03FF | §4.5    |
 | Test     | 0x0400–0x04FF | §4.6    |
+| MGMT     | 0x0500–0x05FF | §9      |
 
 | Request                | Type   | Response                 | Type   |
 |------------------------|--------|--------------------------|--------|
@@ -1199,7 +1201,7 @@ Reserved values:
 | Type          | Use                                      |
 |---------------|------------------------------------------|
 | 0x0000        | Reserved, MUST NOT be sent               |
-| 0x0500–0xFEFF | Unassigned, for future categories        |
+| 0x0600–0xFEFF | Unassigned, for future categories        |
 | 0xFF00–0xFFFE | Reserved for experiments and debugging   |
 | 0xFFFF        | `Error` (§3.4)                           |
 
@@ -1611,6 +1613,127 @@ Commands available on the management interface to the Net chip:
 9. Bottom-left whiteboard note "– bu…" is cut off and needs to be filled in.
 10. How the Net chip tells the UI that the relay refused or ended a
     namespace subscription (§4.3.11, §4.3.13).
+
+---
+
+## 9. UI ⇄ MGMT link
+
+The UI chip's USART1 goes to the MGMT chip (STM32F072), which bridges it to
+USB for the console and the `ctl` host tool. This link uses HALO frames
+(§3) unchanged, with its own message set. It replaces the LINK format the
+link used before (§9.4).
+
+### 9.1 Roles
+
+- The roles are the reverse of the Net link: the **MGMT chip asks** and the
+  **UI answers**. Every request gets exactly one response with the
+  request's Request ID, or `Error` (§3.4).
+- Either side can send notifications (§9.2) at any time.
+- The link runs at the console rate (1,000,000 baud, 8N1, on EV19).
+
+### 9.2 Notifications
+
+Types 0x0580–0x05FF are notifications: one-way messages that get no
+response, not even `Error`. The sender uses Request ID 0. A receiver
+ignores a notification it does not know.
+
+### 9.3 Messages (0x05xx)
+
+| Request          | Type   | Response           | Type   | Purpose                |
+|------------------|--------|--------------------|--------|------------------------|
+| `Ping`           | 0x0001 | `Pong`             | 0x0002 | Check the UI is up     |
+| `GetHwVersion`   | 0x0501 | `HwVersion`        | 0x0502 | Read EEPROM            |
+| `SetHwVersion`   | 0x0503 | `SetHwVersionOk`   | 0x0504 | Write EEPROM           |
+| `GetSframeKey`   | 0x0505 | `SframeKey`        | 0x0506 | Read the key           |
+| `SetSframeKey`   | 0x0507 | `SetSframeKeyOk`   | 0x0508 | Write the key          |
+| `GetDeviceId`    | 0x0509 | `DeviceId`         | 0x050A | Read the device ID     |
+| `SetDeviceId`    | 0x050B | `SetDeviceIdOk`    | 0x050C | Write it               |
+| `GetExtraRandom` | 0x050D | `ExtraRandom`      | 0x050E | Read the RNG seed part |
+| `SetExtraRandom` | 0x050F | `SetExtraRandomOk` | 0x0510 | Write it               |
+
+| Notification   | Type   | From | Purpose                       |
+|----------------|--------|------|-------------------------------|
+| `BatteryLevel` | 0x0581 | MGMT | Battery charge                |
+| `UsbPower`     | 0x0582 | MGMT | USB power connected           |
+| `Log`          | 0x0583 | UI   | One console log line          |
+
+```
+HwVersion, SetHwVersion {
+  Version (16),
+}
+
+SframeKey, SetSframeKey {
+  Key (128),
+}
+
+DeviceId, SetDeviceId {
+  Device ID (32),
+}
+
+ExtraRandom, SetExtraRandom {
+  Extra Random (128),
+}
+
+BatteryLevel {
+  Percent (8),
+}
+
+UsbPower {
+  Connected (8),
+}
+
+Log {
+  Log Level (8),
+  Log Text (..),
+}
+```
+
+- **Version** is stored in 16 bits in the EEPROM.
+- **Version** that `SetHwVersion` writes is 12 to 200; any other gets
+  `Error` with `Malformed`.
+- **Key** is the 16-byte AES-128 SFrame key.
+- **Extra Random** is 16 bytes that the UI mixes into the seed of its random
+  number generator. It is used from the next restart. Like the key, it is
+  secret and never logged.
+- **Percent** is 0 to 100; **Connected** is 0 or 1. Other values are
+  ignored.
+- **Log Level** uses the values of §4.4.3, and Log Text is one UTF-8 line,
+  at most 1023 bytes.
+- `Get…` requests and the `…Ok` responses have an empty Value.
+- A request with a short Value gets `Error` with `Malformed`. The UI panics
+  if its EEPROM can not be read or written, so it does not answer then; a
+  board with no EEPROM reads every value as 0 and stores nothing. `Failed`
+  is kept for requests that are valid but can not be carried out. (Error
+  Code values are provisional, §8 item 2.)
+
+### 9.4 Compared with LINK
+
+LINK framed each message as `"LINK"`, Tag (16), Length (32) and Value, with
+no checksum and no Request ID. Each LINK tag maps to one HALO message. The
+hardware version was a big-endian u32 in LINK and is a u16 here, the size
+the EEPROM stores.
+
+| LINK tag                         | HALO                                                |
+|----------------------------------|-----------------------------------------------------|
+| 0x20 Ping / 0x30 Pong            | `Ping` / `Pong` (no echoed data)                    |
+| 0x22 / 0x23 Get/Set version      | `GetHwVersion` / `SetHwVersion`                     |
+| 0x24 / 0x25 Get/Set SFrame key   | `GetSframeKey` / `SetSframeKey`                     |
+| 0x81 / 0x8F Get/Set device ID    | `GetDeviceId` / `SetDeviceId`                       |
+| 0x90 / 0x80 Get/Set extra random | `GetExtraRandom` / `SetExtraRandom`                 |
+| 0x3B battery, 0x8E USB           | `BatteryLevel`, `UsbPower`                          |
+| 0x32, 0x33, 0x42, 0x43 replies   | `HwVersion`, `SframeKey`, `DeviceId`, `ExtraRandom` |
+| 0x34 Ack                         | the request's own `…Ok` response                    |
+| 0x35 Error (text)                | `Error` (code and reason)                           |
+| 0x37 console log                 | `Log`                                               |
+
+The LINK tags are the ones of `protocol.rs` in the `link` repository, which
+also defines audio, loopback, volume, log and stack messages that this
+profile does not have yet. The MGMT firmware and `ctl` must change to HALO at
+the same time as the UI.
+
+Reading the SFrame key over this link exposes it to anything on the USB
+console, as it did with LINK. Whether `GetSframeKey` should exist at all is
+an open question.
 
 ---
 
