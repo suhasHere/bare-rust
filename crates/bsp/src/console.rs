@@ -25,6 +25,8 @@
 extern crate hal;
 
 use hal::uart;
+use halo::mgmt::{self, Message};
+use halo::{LogLevel, RequestId};
 
 #[cfg(feature = "std")]
 extern crate std;
@@ -41,38 +43,75 @@ impl Console {
     pub fn init(&self) {}
 }
 
-/// Size of the sync word, tag and length at the start of a TLV.
-const HEADER_SIZE: usize = 10;
-
-/// The start of the TLV for a log message with `len` bytes of text.
-fn log_header(len: usize) -> [u8; HEADER_SIZE] {
-    const UI_TO_CTL_LOGS: u16 = 0x37;
-    let [t0, t1] = UI_TO_CTL_LOGS.to_be_bytes();
-    let [l0, l1, l2, l3] = (len as u32).to_be_bytes();
-    [b'L', b'I', b'N', b'K', t0, t1, l0, l1, l2, l3]
+/// Sends one log line to the MGMT CPU, which passes it to the host, as a
+/// HALO `Log` notification (`doc/halo-protocol.md` §9). The frame is written
+/// straight to the UART a piece at a time, so the line is not copied.
+///
+/// Do not call this from an interrupt handler: it shares the UART with the
+/// MgmtLink task.
+pub fn log(level: LogLevel, line: &[u8]) {
+    if cfg!(feature = "std") {
+        #[cfg(feature = "std")]
+        for c in line {
+            std::print!("{}", *c as char);
+        }
+        return;
+    }
+    let msg = Message::Log { level, text: line };
+    let _ = mgmt::write(RequestId(0), &msg, &mut |bytes| {
+        for &byte in bytes {
+            uart::write1(byte);
+        }
+    });
 }
 
-/// Sends a log message without using interrupts, for reporting a panic. Returns once it
-/// has been sent, or if the UART does not work. Anything but printable ASCII is sent as
-/// `?`, as `ctl` does not show text that is not valid UTF-8.
+/// Copies `text` into `line` with anything but printable ASCII as `?`, and
+/// returns the part of `line` that was used. Only the start of a long text fits.
+#[cfg_attr(feature = "std", allow(dead_code))]
+fn printable<'a>(text: &[u8], line: &'a mut [u8; nstd::log::MAX_LINE]) -> &'a [u8] {
+    let len = text.len().min(line.len());
+    for (out, b) in line.iter_mut().zip(text) {
+        *out = if matches!(b, b' '..=b'~') { *b } else { b'?' };
+    }
+    &line[..len]
+}
+
+/// Sends a log line as an `Error` HALO `Log` notification without using
+/// interrupts, for reporting a panic. Returns once it has been sent, or if the
+/// UART does not work. Anything but printable ASCII is sent as `?`, as Log Text
+/// has to be UTF-8 (§9.3), and a line longer than `MAX_LINE` is cut short.
 ///
-/// Turn interrupts off before calling this. `print_console` can not be used after it.
+/// Turn interrupts off before calling this. `log` can not be used after it.
 #[cfg(not(feature = "std"))]
 pub fn panic_print(text: &[u8]) {
-    // The panic may have happened when only part of a TLV had been sent. The receiver
-    // takes what comes next as the rest of it, so first send enough to fill the longest
-    // one. Otherwise these spaces are skipped, as they are not in a TLV.
-    const PADDING: [u8; HEADER_SIZE + nstd::log::MAX_LINE] = [b' '; _];
+    use core::sync::atomic::{AtomicBool, Ordering};
 
-    let header = log_header(text.len());
-    let printable = |b: &u8| if matches!(b, b' '..=b'~') { *b } else { b'?' };
-    if uart::panic_begin1()
-        && PADDING
-            .iter()
-            .chain(&header)
-            .all(|b| uart::panic_write1(*b))
-        && text.iter().all(|b| uart::panic_write1(printable(b)))
-    {
+    // The panic may have happened when only part of a frame had been sent. The
+    // receiver takes what comes next as the rest of it, up to its Length, so before
+    // the first line send enough to fill the longest one. Its checksum then fails
+    // and the receiver looks for the next "HALO" (§3.6). Otherwise these spaces are
+    // skipped, as they are not in a frame. After that every frame is sent whole.
+    const PADDING: [u8; halo::MAX_FRAME] = [b' '; _];
+    static PADDED: AtomicBool = AtomicBool::new(false);
+
+    let mut line = [0; nstd::log::MAX_LINE];
+    let msg = Message::Log {
+        level: LogLevel::ERROR,
+        text: printable(text, &mut line),
+    };
+
+    if !uart::panic_begin1() {
+        return;
+    }
+    let pad = !PADDED.swap(true, Ordering::Relaxed);
+    if pad && !PADDING.iter().all(|b| uart::panic_write1(*b)) {
+        return;
+    }
+    let mut sent = true;
+    let _ = mgmt::write(RequestId(0), &msg, &mut |bytes| {
+        sent = sent && bytes.iter().all(|b| uart::panic_write1(*b));
+    });
+    if sent {
         uart::panic_flush1();
     }
 }
@@ -82,27 +121,9 @@ pub trait Print {
 }
 
 impl Print for [u8] {
-    /// Prints a slice of `u8` to the console.
+    /// Prints a slice of `u8` to the console, as one `Info` log line.
     fn print_console(&self) {
-        let s = self;
-
-        if cfg!(feature = "std") {
-            #[cfg(feature = "std")]
-            for c in s {
-                std::print!("{}", *c as char);
-            }
-            return;
-        }
-
-        // write sync word, tag and len to uart
-        for h in log_header(s.len()) {
-            uart::write1(h);
-        }
-
-        // write value  to uart
-        for c in s {
-            uart::write1(*c);
-        }
+        log(LogLevel::INFO, self);
     }
 }
 
@@ -162,9 +183,16 @@ mod tests {
     }
 
     #[test]
-    fn test_log_header() {
-        assert_eq!(log_header(0), *b"LINK\x00\x37\0\0\0\0");
-        assert_eq!(log_header(0x0102), *b"LINK\x00\x37\0\0\x01\x02");
+    fn test_printable() {
+        let mut line = [0; nstd::log::MAX_LINE];
+        assert_eq!(
+            printable(b"PANIC a.rs:3: \xC3\xA9\n~", &mut line),
+            b"PANIC a.rs:3: ???~"
+        );
+        assert_eq!(printable(b"", &mut line), b"");
+        // a line that is too long is cut short
+        let long = [b'x'; nstd::log::MAX_LINE + 1];
+        assert_eq!(printable(&long, &mut line), &long[..nstd::log::MAX_LINE]);
     }
 
     #[test]

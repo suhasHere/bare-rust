@@ -10,8 +10,8 @@ extern crate std;
 
 use crate::channel::mpsc;
 use crate::tasks::{
-    chat_mocha_task, crypto_task, mgmtlink_task, netlink_task, random_task, render_task,
-    status_task, text_edit_task,
+    chat_mocha_task, crypto_task, netlink_task, random_task, render_task, status_task,
+    text_edit_task,
 };
 use crate::{msg, tasks};
 use nstd::log::debug;
@@ -121,11 +121,6 @@ pub fn process(receiver: mpsc::Receiver<msg::Msg>, task_mgr: &mut tasks::TaskMgr
                 debug!("TxtMsgIn dispatched");
 
                 task_mgr.recv(&status_task::StatusTask {}, status_task::recv, &msg);
-            }
-            msg::Msg::MgmtPing => {
-                debug!("MgmtPing dispatched");
-
-                task_mgr.recv(&mgmtlink_task::MgmtLinkTask {}, mgmtlink_task::recv, &msg);
             }
             msg::Msg::BatteryLevel { percent } => {
                 let _ = percent;
@@ -311,12 +306,14 @@ mod tests {
             hal::read!(USART2.dr) as u8
         };
 
-        assert_eq!(last_byte(Msg::MgmtPing), NOTHING);
+        // a message that ChatMocha and NetLink ignore, so only ChatMocha's run sends anything
+        let other = || Msg::UsbConnected(true);
+        assert_eq!(last_byte(other()), NOTHING);
         // MoqSetupChannel for each channel. Most end with a device id, and this device is 0.
         assert_eq!(last_byte(Msg::MoqRelayStatus(true)), b'0'); // roster pub
-        assert_eq!(last_byte(Msg::MgmtPing), 0); // roster sub tracks, with an empty track name
-        assert_eq!(last_byte(Msg::MgmtPing), b'0'); // chat pub
-        assert_eq!(last_byte(Msg::MgmtPing), NOTHING);
+        assert_eq!(last_byte(other()), 0); // roster sub tracks, with an empty track name
+        assert_eq!(last_byte(other()), b'0'); // chat pub
+        assert_eq!(last_byte(other()), NOTHING);
 
         // MoqPublishObject for the roster, once there is a time
         let unix_ms = 1_715_788_800_000;
@@ -341,7 +338,7 @@ mod tests {
             payload,
         };
         assert_eq!(last_byte(object), b'4');
-        assert_eq!(last_byte(Msg::MgmtPing), NOTHING);
+        assert_eq!(last_byte(other()), NOTHING);
 
         // MoqGetObject, which ends with the object id
         let got = Msg::MoqGotObject {

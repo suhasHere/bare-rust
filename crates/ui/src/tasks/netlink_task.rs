@@ -507,7 +507,7 @@ mod tests {
         };
         assert_eq!(sent(get), [b"LINK\0\x66\0\0\0\x12", &ID[..]].concat());
         // nothing is sent for a message that is not to NET
-        assert!(sent(Msg::MgmtPing).is_empty());
+        assert!(sent(Msg::UsbConnected(true)).is_empty());
     }
 
     #[test]
